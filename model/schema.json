@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Continuity Checker 共通データモデル",
+  "type": "object",
+  "required": ["scene_id", "environment", "shots"],
+  "properties": {
+    "model_version": {"type": "integer", "const": 1},
+    "scene_id": {"type": "string", "minLength": 1},
+    "continuity_mode": {"enum": ["continuous", "ellipsis_allowed"]},
+    "header": {
+      "type": "object",
+      "properties": {
+        "directives": {"type": "array", "items": {
+          "type": "object", "required": ["key", "value"],
+          "properties": {"key": {"type": "string"}, "value": {"type": "string"}}}},
+        "absent_items": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": ["location", "time_of_day", "lighting"],
+      "properties": {
+        "location": {"type": "string"},
+        "time_of_day": {"type": "string"},
+        "lighting": {"type": "string"}
+      }
+    },
+    "characters": {"type": "array", "items": {
+      "type": "object", "required": ["id", "name"],
+      "properties": {"id": {"type": "string"}, "name": {"type": "string"}}}},
+    "axes": {"type": "array", "items": {
+      "type": "object", "required": ["id", "between"],
+      "properties": {
+        "id": {"type": "string"},
+        "between": {"type": "array", "items": {"type": "string"},
+                    "minItems": 2, "maxItems": 2},
+        "camera_side": {"type": "string"}}}},
+    "shots": {"type": "array", "minItems": 1, "items": {
+      "type": "object", "required": ["shot_id"],
+      "properties": {
+        "shot_id": {"type": "string", "minLength": 1},
+        "summary": {"type": "string"},
+        "prompt": {"type": "string"},
+        "exits": {"type": "array", "items": {"type": "string"},
+          "description": "このカットで退場する人物ID。継承の対象から外れる"},
+        "overrides": {"type": "array", "items": {
+          "type": "object", "required": ["key", "value"],
+          "properties": {"key": {"type": "string"},
+                         "value": {"type": "string"},
+                         "reason": {"type": "string"}}}},
+        "camera": {"type": ["object", "null"], "properties": {
+          "axis_id": {"type": "string"}, "side": {"type": "string"},
+          "scale": {"type": "string"}, "angle": {"type": "string"},
+          "movement": {"type": "string"}}},
+        "state_snapshot": {"type": "object", "additionalProperties": {
+          "type": ["object", "null"], "properties": {
+            "wears": {"type": "array", "items": {"type": "object",
+              "required": ["item"], "properties": {
+                "item": {"type": "string"},
+                "condition": {"type": "object", "properties": {
+                  "wet": {"type": "number"}, "dirty": {"type": "number"},
+                  "damage": {"type": "number"}}}}}}},
+            "hands": {"type": "object", "properties": {
+              "left": {"type": ["string", "null"]},
+              "right": {"type": ["string", "null"]}}},
+            "posture": {"type": "string"},
+            "injuries": {"type": "array"},
+            "screen_position": {"type": "object"},
+            "gaze": {"type": "object"},
+            "world_position": {"type": "object"}}}},
+        "state_changes": {"type": "array"},
+        "dialogue": {"type": "array"},
+        "known_facts_added": {"type": "array"},
+        "provenance": {"type": "object", "additionalProperties": {
+          "type": "object", "properties": {
+            "value": {}, "source_text": {"type": "string"},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "status": {"enum": ["proposed", "approved", "edited", "rejected"]},
+            "extractor": {"type": "string"}}}}
+      }}}
+  }
+}
