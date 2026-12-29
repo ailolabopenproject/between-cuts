@@ -1,0 +1,259 @@
+{
+  "$id": "continuity-scene.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "continuity_mode": {
+      "default": "continuous",
+      "description": "continuous=カット間は連続時間。ellipsis_allowed=時間経過を許し、説明のない差分の重大度を下げる。",
+      "enum": [
+        "continuous",
+        "ellipsis_allowed"
+      ],
+      "type": "string"
+    },
+    "environment": {
+      "properties": {
+        "lighting": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "time_of_day": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "location",
+        "time_of_day",
+        "lighting"
+      ],
+      "type": "object"
+    },
+    "scene_id": {
+      "type": "string"
+    },
+    "shots": {
+      "items": {
+        "properties": {
+          "camera_gaze": {
+            "type": "string"
+          },
+          "continuity_allow": {
+            "description": "意図的な不連続の許容マーク（prompt-cleaner の cleaner:allow 相当）。reason 必須。",
+            "items": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "rule": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "rule",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "dialogue": {
+            "items": {
+              "properties": {
+                "speaker": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "uses_facts": {
+                  "description": "このセリフが既知前提で使う fact_id。先行開示チェックの対象。",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "speaker",
+                "text"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "environment_override": {
+            "description": "このショットだけ環境が違う場合に書く。reason があれば意図的として咎めない。",
+            "properties": {
+              "lighting": {
+                "type": "string"
+              },
+              "location": {
+                "type": "string"
+              },
+              "reason": {
+                "description": "例: 回想、夢、翌朝への時間経過",
+                "type": "string"
+              },
+              "time_of_day": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "known_facts_added": {
+            "description": "文字列（旧形式＝全員既知扱い）または {fact_id, known_by, source}（推奨）。同一ショット内ではセリフより先に成立したものとして扱う。",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "properties": {
+                    "fact_id": {
+                      "type": "string"
+                    },
+                    "known_by": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "source": {
+                      "description": "知った経路（証拠品・盗聴・回想など）",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "fact_id",
+                    "known_by"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "shot_id": {
+            "type": "string"
+          },
+          "state_changes": {
+            "description": "文字列（人間用メモ、品目名＋動作語で説明として数える）または構造化イベント（機械判定の正）。",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "properties": {
+                    "actor": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "item": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "source_item": {
+                      "description": "take_from の入手元（ポケットのある衣装・鞄など）",
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "enum": [
+                        "transfer_hand",
+                        "pick_up",
+                        "put_down",
+                        "give",
+                        "receive",
+                        "drop",
+                        "store",
+                        "take_from",
+                        "add_wear",
+                        "remove_wear"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "actor",
+                    "item"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "state_snapshot": {
+            "additionalProperties": {
+              "properties": {
+                "hands": {
+                  "properties": {
+                    "left": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "right": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "position_note": {
+                  "type": "string"
+                },
+                "wears": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "wears",
+                "hands"
+              ],
+              "type": "object"
+            },
+            "description": "ショット終了時点の状態。差分は state_changes で説明する。",
+            "type": "object"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "shot_id",
+          "summary",
+          "state_snapshot",
+          "state_changes",
+          "known_facts_added"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "scene_id",
+    "environment",
+    "shots"
+  ],
+  "title": "マルチショット継続性シーン v0.2（原案互換＋拡張）",
+  "type": "object"
+}
