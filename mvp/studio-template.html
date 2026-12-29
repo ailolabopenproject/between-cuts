@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Between Cuts — Continuity Supervisor for AI Video</title>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;padding:16px;line-height:1.6;
+    background:#f7f5f0;color:#222}
+  h1{font-size:1.2rem} h2{font-size:1rem;margin-top:1.6em}
+  textarea,input,select{width:100%;box-sizing:border-box;padding:8px;
+    border:1px solid #bbb;border-radius:8px;font:inherit;background:#fff}
+  textarea{min-height:7em}
+  button{padding:8px 14px;border:0;border-radius:8px;background:#345;
+    color:#fff;font:inherit;margin:6px 6px 6px 0}
+  button.sub{background:#888}
+  .card{background:#fff;border:1px solid #ddd;border-radius:12px;
+    padding:12px;margin:10px 0}
+  .finding{border-left:4px solid #c0392b;padding:4px 10px;margin:8px 0;
+    background:#fdf3f2}
+  .finding.mid{border-color:#e67e22;background:#fdf7ee}
+  .ok{color:#27713b}
+  pre{white-space:pre-wrap;background:#f0eee8;padding:10px;border-radius:8px}
+  .note{font-size:.9em;color:#555}
+</style>
+</head>
+<body>
+<h1>Between Cuts</h1>
+<p class="note">絵コンテ取り込み → 状態の確認・承認 → 連続性検査 →
+生成プロンプト出力までを1画面で行います。検出なしは継続性の保証ではありません。</p>
+
+<h2>1. 絵コンテMarkdown</h2>
+<textarea id="storyboard" placeholder="- キャラクター：短い黒髪&#10;- 旗：今回はなし&#10;&#10;### CUT 1 扉が開く&#10;本文…"></textarea>
+<button id="importBtn">絵コンテを取り込む</button>
+<button id="sampleBtn" class="sub">サンプルを入れる</button>
+
+<h2>2. AI抽出（任意・BYOK）</h2>
+<p class="note">APIキーはこのタブのセッション内だけに保持し、保存も送信先以外への
+送信もしません。抽出結果はすべて「未承認（proposed）」として入り、
+承認するまで生成プロンプトには反映されません。
+公開サービスとして使う場合はサーバー側のキー管理が必要です。</p>
+<input id="apiKey" type="password" placeholder="APIキー（セッション内のみ）">
+<input id="endpoint" placeholder="エンドポイント（OpenAI互換 chat/completions）">
+<input id="modelName" placeholder="モデル名">
+<button id="extractBtn">AIで状態を抽出する</button>
+<div id="extractStatus" aria-live="polite"></div>
+
+<h2>3. カットと状態（JSONで編集・承認）</h2>
+<p class="note">各カットの状態JSONを編集できます。provenance の status を
+approved / edited にしたフィールドだけが生成プロンプトへ反映されます。
+退場は exits に人物IDを書きます。</p>
+<div id="shots"></div>
+<button id="inheritBtn" class="sub">前カットから状態を継承する</button>
+<button id="approveAllBtn" class="sub">すべて承認する</button>
+
+<h2>4. 検査と生成プロンプト</h2>
+<button id="checkBtn">連続性を検査する</button>
+<button id="reportBtn" class="sub">レポート（Markdown）をダウンロード</button>
+<div id="results" aria-live="polite"></div>
+
+<script>
+/*__SPATIAL_JS__*/
+</script>
+<script>
+/*__PHYSICAL_JS__*/
+</script>
+<script>
+/*__PIPELINE_JS__*/
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let model = null;
+
+const SAMPLE = [
+  "# サンプル絵コンテ", "",
+  "- キャラクター：短い黒髪ボウルカット、鎖帷子と白い胸当て",
+  "- 旗：今回はなし",
+  "- 照明：朝の窓光",
+  "- スタイル：水彩と色鉛筆", "",
+  "### CUT 1 扉が開く",
+  "重い木の扉がゆっくり開き、逆光の中ジャンヌが入る。", "",
+  "### CUT 2 祭壇へ進む",
+  "石畳の上を低い重心で重く歩く。", "",
+  "### CUT 3 膝をつく",
+  "祭壇前で片膝をつき、両手を組んで祈る。",
+].join("\n");
+
+$("sampleBtn").onclick = () => { $("storyboard").value = SAMPLE; };
+
+$("importBtn").onclick = () => {
+  model = ContinuityPipeline.parseStoryboard($("storyboard").value);
+  renderShots();
+  $("results").innerHTML = `<p class="ok">${model.shots.length}カットを取り込みました。</p>`;
+};
+
+function renderShots(){
+  const box = $("shots");
+  box.innerHTML = "";
+  if (!model) return;
+  model.shots.forEach((shot, i) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    const title = document.createElement("strong");
+    title.textContent = `${shot.shot_id} ${shot.summary || ""}`;
+    const prompt = document.createElement("p");
+    prompt.className = "note";
+    prompt.textContent = shot.prompt || "";
+    const area = document.createElement("textarea");
+    area.value = JSON.stringify({
+      state_snapshot: shot.state_snapshot,
+      exits: shot.exits || [],
+      provenance: shot.provenance || {},
+    }, null, 2);
+    area.onchange = () => {
+      try {
+        const parsed = JSON.parse(area.value);
+        shot.state_snapshot = parsed.state_snapshot || {};
+        shot.exits = parsed.exits || [];
+        shot.provenance = parsed.provenance || {};
+        area.style.borderColor = "#bbb";
+      } catch (e) { area.style.borderColor = "#c0392b"; }
+    };
+    card.append(title, prompt, area);
+    box.append(card);
+  });
+}
+
+$("inheritBtn").onclick = () => {
+  if (!model) return;
+  model = ContinuityPipeline.inheritSnapshots(model);
+  renderShots();
+};
+
+$("approveAllBtn").onclick = () => {
+  if (!model) return;
+  for (const shot of model.shots)
+    for (const p of Object.values(shot.provenance || {}))
+      if (p.status === "proposed") p.status = "approved";
+  renderShots();
+};
+
+function runChecks(){
+  const findings = [
+    ...ContinuitySpatial.checkSpatial(model),
+    ...ContinuityPhysical.checkPhysical(model),
+  ];
+  const generation = ContinuityPipeline.buildGenerationPrompts(model);
+  return {findings, generation};
+}
+
+$("checkBtn").onclick = () => {
+  if (!model){ $("results").textContent = "先に絵コンテを取り込んでください。"; return; }
+  const {findings, generation} = runChecks();
+  const box = $("results");
+  box.innerHTML = "";
+  if (!findings.length){
+    const p = document.createElement("p");
+    p.className = "ok";
+    p.textContent = "指摘なし。ただし記録されていない差分は検出できません。";
+    box.append(p);
+  }
+  for (const f of findings){
+    const div = document.createElement("div");
+    div.className = "finding" + (f.level === "高" ? "" : " mid");
+    div.textContent = `[${f.level}] ${f.shot_id} ${f.title}：${f.evidence} 対処案：${f.suggestion}`;
+    box.append(div);
+  }
+  if (generation.unapproved.length){
+    const p = document.createElement("p");
+    p.textContent = "未承認のため生成プロンプトへ反映しなかった抽出："
+      + generation.unapproved.map(u => `${u.shot_id} ${u.path}`).join("、");
+    box.append(p);
+  }
+  for (const p of generation.prompts){
+    const h = document.createElement("h3");
+    h.textContent = p.shot_id + " 生成プロンプト";
+    const pre = document.createElement("pre");
+    pre.textContent = p.prompt;
+    box.append(h, pre);
+  }
+};
+
+$("reportBtn").onclick = () => {
+  if (!model) return;
+  const {findings, generation} = runChecks();
+  const md = ContinuityPipeline.buildReport(model, findings, generation);
+  const blob = new Blob([md], {type: "text/markdown"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "continuity-report.md";
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+/* AI抽出：OpenAI互換エンドポイントへ、キーとカット本文だけを送る。
+ * 結果は proposed として入り、人間の承認なしに生成へ進まない。 */
+$("extractBtn").onclick = async () => {
+  const status = $("extractStatus");
+  if (!model){ status.textContent = "先に絵コンテを取り込んでください。"; return; }
+  const key = $("apiKey").value.trim();
+  const endpoint = $("endpoint").value.trim();
+  const modelName = $("modelName").value.trim();
+  if (!key || !endpoint || !modelName){
+    status.textContent = "APIキー・エンドポイント・モデル名を入れてください。";
+    return;
+  }
+  sessionStorage.setItem("continuity-api-key", key);
+  status.textContent = "抽出中…";
+  try {
+    for (const shot of model.shots){
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {"Content-Type": "application/json",
+                  "Authorization": "Bearer " + key},
+        body: JSON.stringify({
+          model: modelName,
+          messages: [
+            {role: "system", content:
+              "映像カットの描写から人物状態をJSONだけで返す。"
+              + "形式: {\"state_snapshot\": {\"人物ID\": {\"posture\": \"standing|walking|kneeling|praying|falling|lying|rising\","
+              + " \"screen_position\": {\"x\": \"left|center|right\"},"
+              + " \"gaze\": {\"target\": \"人物ID\", \"direction\": \"left|right|front\"},"
+              + " \"wears\": [{\"item\": \"衣装名\", \"condition\": {\"wet\": 0, \"dirty\": 0, \"damage\": 0}}]}},"
+              + " \"confidence\": 0から1}"},
+            {role: "user", content: shot.prompt || shot.summary || ""},
+          ],
+          response_format: {type: "json_object"},
+        }),
+      });
+      if (!res.ok) throw new Error("APIエラー " + res.status);
+      const data = await res.json();
+      const parsed = JSON.parse(data.choices[0].message.content);
+      /* 人間の修正（edited / approved）は再抽出で上書きしない */
+      for (const [actor, state] of Object.entries(parsed.state_snapshot || {})){
+        shot.state_snapshot[actor] = shot.state_snapshot[actor] || {};
+        shot.provenance = shot.provenance || {};
+        for (const [field, value] of Object.entries(state)){
+          const path = `${actor}.${field}`;
+          const existing = shot.provenance[path];
+          if (existing && (existing.status === "edited"
+              || existing.status === "approved")) continue;
+          shot.state_snapshot[actor][field] = value;
+          shot.provenance[path] = {status: "proposed",
+            source_text: shot.prompt || "",
+            confidence: parsed.confidence != null ? parsed.confidence : null,
+            extractor: modelName};
+        }
+      }
+    }
+    renderShots();
+    status.textContent = "抽出しました。状態を確認して承認してください（未承認のままでは生成プロンプトに入りません）。";
+  } catch (e) {
+    status.textContent = "抽出に失敗しました：" + e.message;
+  }
+};
+</script>
+</body>
+</html>

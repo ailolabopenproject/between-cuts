@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Continuity Checker MVP — カット間プロンプト矛盾チェック</title>
+<style>
+  :root{
+    --bg:#faf7f5; --surface:#ffffff; --text:#2b2320; --muted:#7a6a63;
+    --border:#e6d9d2; --accent:#b8546e; --accent-soft:#f7e3e8;
+    --high:#b3261e; --high-bg:#fbe9e7; --mid:#9a6200; --mid-bg:#fdf3e0;
+    --low:#4a6572; --low-bg:#e8eff2; --ok:#2e7d4f; --ok-bg:#e6f3ec;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#1c1719; --surface:#292022; --text:#f2e9e6; --muted:#b8a49d;
+      --border:#45363c; --accent:#e08ba0; --accent-soft:#3d2830;
+      --high:#ff9d94; --high-bg:#402422; --mid:#ffcf87; --mid-bg:#3d3018;
+      --low:#a9c6d4; --low-bg:#24333b; --ok:#93d8ae; --ok-bg:#1e3529;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;
+    line-height:1.6;font-size:16px}
+  main{max-width:880px;margin:0 auto;padding:20px 16px 64px}
+  h1{font-size:1.45rem;margin:8px 0 4px}
+  .sub{color:var(--muted);margin:0 0 20px;font-size:.92rem}
+  section{background:var(--surface);border:1px solid var(--border);
+    border-radius:14px;padding:18px;margin-bottom:18px}
+  h2{font-size:1.05rem;margin:0 0 4px}
+  h2 .step{display:inline-block;background:var(--accent);color:#fff;
+    border-radius:999px;width:1.6em;height:1.6em;line-height:1.6em;
+    text-align:center;margin-right:.45em;font-size:.9em}
+  .hint{color:var(--muted);font-size:.88rem;margin:0 0 14px}
+  label{display:block;font-size:.88rem;color:var(--muted);margin:10px 0 4px}
+  input[type=text],textarea{width:100%;padding:10px 12px;border:1px solid var(--border);
+    border-radius:10px;background:var(--bg);color:var(--text);font:inherit;font-size:16px}
+  textarea{resize:vertical}
+  .cut{border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:12px}
+  .cut-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+  button{font:inherit;cursor:pointer;border-radius:999px;padding:9px 18px;
+    border:1px solid var(--accent);background:var(--accent);color:#fff}
+  button.ghost{background:transparent;color:var(--accent)}
+  button.small{padding:4px 12px;font-size:.85rem}
+  .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;align-items:center}
+  .note{font-size:.85rem;color:var(--muted);background:var(--accent-soft);
+    border-radius:10px;padding:10px 12px;margin-top:12px}
+  .finding{border-radius:12px;padding:12px 14px;margin-bottom:10px;border:1px solid var(--border)}
+  .finding.high{background:var(--high-bg)} .finding.mid{background:var(--mid-bg)}
+  .finding.low{background:var(--low-bg)} .finding.ok{background:var(--ok-bg)}
+  .finding.intentional{background:var(--accent-soft)}
+  .badge{display:inline-block;font-weight:700;font-size:.82rem;border-radius:999px;
+    padding:1px 10px;margin-right:8px;background:var(--surface);border:1px solid var(--border)}
+  .high .badge{color:var(--high)} .mid .badge{color:var(--mid)} .low .badge{color:var(--low)}
+  .finding p{margin:6px 0 0;font-size:.94rem}
+  .finding .label{color:var(--muted);font-size:.85rem}
+  #status{font-size:.9rem;color:var(--muted);min-height:1.4em}
+  #composedOut{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;min-height:200px}
+  .check{display:flex;gap:8px;align-items:flex-start;font-size:.92rem}
+  .check input{margin-top:5px}
+  code{background:var(--accent-soft);border-radius:6px;padding:0 6px;font-size:.9em}
+</style>
+</head>
+<body>
+<main>
+  <h1>Continuity Checker <span style="color:var(--accent)">MVP</span></h1>
+  <p class="sub">カット間のプロンプト矛盾を生成前に検出します。共有ヘッダー（キャラ・照明・スタイル）のドリフトを防ぎ、カット単位の意図的な差異と全体指定の衝突を区別します。ログインもDBもAPIも不要で、入力はこのブラウザ内だけで処理されます。</p>
+
+  <section>
+    <h2><span class="step">1</span>共有ヘッダー（全体指定）</h2>
+    <p class="hint">全カット共通の指定を <code>キー：値</code> の形で1行ずつ。ここが唯一の正で、カット側に書き写さないのがドリフト防止の基本です。</p>
+    <textarea id="header" rows="5" aria-label="共有ヘッダー"></textarea>
+    <label class="check" style="margin-top:12px"><input type="checkbox" id="standalone">
+      <span>各カット単体で生成する（ヘッダーを自動結合しないので、カット側の指定漏れもチェックする）</span></label>
+  </section>
+
+  <section>
+    <h2><span class="step">2</span>カットごとのプロンプト</h2>
+    <p class="hint">カット固有の描写だけを書いてください。全体指定とあえて変える場合は「意図的な差異」欄に <code>照明：真昼の直射日光（回想）</code> のように宣言すると、衝突ではなく意図的差異として扱います。</p>
+    <div id="cuts"></div>
+    <div class="row">
+      <button type="button" class="ghost small" id="addCut">＋ カットを追加</button>
+      <button type="button" class="ghost small" id="loadBroken">ドリフト入りサンプル</button>
+      <button type="button" class="ghost small" id="loadFixed">整ったサンプル</button>
+    </div>
+    <div class="row">
+      <button type="button" id="analyze">矛盾チェック</button>
+      <button type="button" class="ghost" id="exportJson">入力をJSON保存</button>
+      <button type="button" class="ghost" id="importJson">JSON読み込み</button>
+      <input type="file" id="importFile" accept="application/json" hidden>
+    </div>
+    <div class="note">入力はこのブラウザに自動保存されます（localStorage。サーバーには送られません）。共有端末では、終わったらサンプルに戻すかブラウザのサイトデータを消してください。</div>
+  </section>
+
+  <section>
+    <h2><span class="step">3</span>矛盾レポート</h2>
+    <p class="hint">矛盾の疑い（高／中／低）と該当カット・理由・修正ヒント、宣言済みの意図的差異を分けて返します。自動修正はしません。</p>
+    <p id="status" aria-live="polite"></p>
+    <div id="report" aria-live="polite"></div>
+    <div class="row"><button type="button" class="ghost" id="copyReport">レポートをコピー</button></div>
+    <div class="note">判定はキー：値の突き合わせと既知語彙（髪色・画風・時間帯など）の照合による決定的なチェックです。言い換えや比喩によるドリフトは読み取れません。検出なしは矛盾がないことの保証ではありません。</div>
+  </section>
+
+  <section>
+    <h2><span class="step">4</span>生成用プロンプト（ヘッダー結合済み）</h2>
+    <p class="hint">共有ヘッダー＋カット描写を結合し、意図的差異はヘッダーの該当行を置き換えて出力します。生成にはこちらを使ってください。</p>
+    <textarea id="composedOut" readonly aria-label="結合済みプロンプト"></textarea>
+    <div class="row"><button type="button" class="ghost" id="copyComposed">結合済みプロンプトをコピー</button></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+/* CORE START — 純粋関数（Nodeテストで切り出して検証する） */
+
+/* キーの別名と分類。
+   invariant: キャラ・スタイルなど作品を通して不変
+   scene: 照明・場所などシーン内不変
+   variable: カメラ・ポーズなどカットごとに変わって当然
+   ヘッダーに書かれた指定は分類によらず全体指定として扱う。
+   分類が効くのはカット同士の変化を咎めるかどうか。 */
+const KEY_ALIASES = {
+  "キャラ": "キャラクター", "キャラクター": "キャラクター", "人物": "キャラクター",
+  "服装": "衣装", "衣装": "衣装",
+  "ライティング": "照明", "照明": "照明", "光": "照明",
+  "時刻": "時間帯", "時間帯": "時間帯", "時間": "時間帯",
+  "画風": "スタイル", "スタイル": "スタイル", "画材": "スタイル",
+  "背景": "場所", "場所": "場所", "ロケーション": "場所",
+  "動作": "アクション", "アクション": "アクション",
+  "髪": "髪型", "髪型": "髪型", "髪色": "髪色", "瞳": "瞳", "目の色": "瞳",
+  "カメラ": "カメラ", "構図": "構図", "ポーズ": "ポーズ", "表情": "表情",
+  "視線": "視線", "天気": "天気", "色調": "色調", "季節": "季節",
+  "体型": "体型", "年齢": "年齢",
+};
+const VARIABLE_KEYS = new Set(["カメラ","構図","ポーズ","表情","アクション","視線"]);
+
+/* 自由文の中の既知語彙。同じカテゴリで排他的な値同士が衝突する。
+   値は正規化後の代表値。同義語は同じ代表値に寄せる（夕暮れ=夕方）。 */
+const LEXICON = [
+  {category: "髪色", values: {
+    "黒髪": ["黒髪","black hair"], "茶髪": ["茶髪","brown hair"],
+    "金髪": ["金髪","blonde","blond hair"], "銀髪": ["銀髪","silver hair"],
+    "白髪": ["白髪","white hair"], "赤髪": ["赤髪","red hair"],
+    "青髪": ["青髪","blue hair"], "ピンク髪": ["ピンク髪","pink hair"]}},
+  /* 長さと髪型は別カテゴリ。「短い黒髪ボウルカット」は両方を同時に持つ */
+  {category: "髪の長さ", values: {
+    "ロングヘア": ["ロングヘア","長い髪","long hair","long blonde","long black","long brown"],
+    "ショートヘア": ["ショートヘア","短い髪","短い黒髪","短髪","short hair","short black","short brown"]}},
+  {category: "髪型", values: {
+    "ボウルカット": ["ボウルカット","bowl cut"],
+    "ポニーテール": ["ポニーテール","ponytail"],
+    "ツインテール": ["ツインテール","twin tails"],
+    "三つ編み": ["三つ編み","braid"], "お団子": ["お団子","bun"]}},
+  {category: "瞳の色", values: {
+    "黒い瞳": ["黒い瞳"], "茶色の瞳": ["茶色の瞳"], "青い瞳": ["青い瞳","blue eyes"],
+    "緑の瞳": ["緑の瞳","green eyes"], "金の瞳": ["金の瞳"], "赤い瞳": ["赤い瞳"]}},
+  {category: "時間帯", values: {
+    "朝": ["早朝","朝日","暁","薄明","朝","morning","dawn"], "昼": ["真昼","正午","昼下がり","昼","noon","midday"],
+    "夕方": ["夕暮れ","夕方","黄昏","日没","evening","dusk","sunset"],
+    "夜": ["深夜","夜中","宵闇","夕闇","夜","night","midnight"]}},
+  {category: "照明", values: {
+    "街灯": ["街灯","外灯","streetlight","street light"],
+    "直射日光": ["直射日光","太陽光","日光","sunlight"],
+    "月明かり": ["月明かり","月光","moonlight"], "蛍光灯": ["蛍光灯","室内灯","fluorescent"],
+    "ろうそく": ["ろうそく","蝋燭","candlelight","candle"]}},
+  {category: "画風", values: {
+    "水彩": ["水彩","watercolor"], "油絵": ["油絵","oil painting"],
+    "色鉛筆": ["色鉛筆","colored pencil","coloured pencil"],
+    "アニメ": ["アニメ","anime"], "写真風": ["写真風","実写","photorealistic","photo"],
+    "3DCG": ["3DCG","3D"], "水墨画": ["水墨画"], "ピクセルアート": ["ピクセルアート","pixel art"]}},
+  {category: "動き", values: {
+    "重い動き": ["低い重心","重く歩く","深く沈む","膝が沈む","low center of gravity","walks heavily"],
+    "軽い動き": ["軽やか","ぴょんぴょん","跳ねる","跳ねながら","浮く","bounces","floats","lightly"]}},
+  {category: "質感", values: {
+    "マット": ["鏡のように光らせない","not mirror-shiny","matte"],
+    "鏡面": ["鏡のように光る","mirror-shiny","mirror shiny"]}},
+  {category: "色調", values: {
+    "暖色": ["暖色"], "寒色": ["寒色"], "モノクロ": ["モノクロ","白黒","monochrome"],
+    "セピア": ["セピア","sepia"], "パステル": ["パステル","pastel"]}},
+  {category: "天気", values: {
+    "晴れ": ["晴天","晴れ"], "雨": ["雨降り","雨"], "雪": ["雪景色","雪"],
+    "曇り": ["曇天","曇り"], "嵐": ["嵐","storm"], "霧": ["霧","fog"]}},
+];
+
+/* カット間で変化しても、遷移が書かれていれば咎めない言葉。
+   ただし免罪は対象を絞る。「剣を持ち替える」で封筒の左右移動まで
+   免罪したり、「着替え」で時間帯の変化まで止めたりしない。 */
+const TRANSITION_SCOPES = {
+  time: ["翌朝","翌日","夜になり","朝になり","夕方になり","日が暮れ"],
+  clothing: ["着替え","脱ぐ","脱い","羽織"],
+  location: ["移動して","移って"],
+};
+function transitionFor(prompt, scope){
+  return (TRANSITION_SCOPES[scope] || []).some(w => prompt.includes(w));
+}
+/* 品目に紐づく遷移：同じ文の中で品目が遷移語より前に現れる場合だけ。
+   「剣を持ち替える。封筒は右手」や「剣を持ち替え、封筒を右手に持つ」は
+   封筒の免罪にならない。 */
+function itemTransition(prompt, item, words){
+  for (const sentence of String(prompt).split("。")){
+    const itemAt = sentence.indexOf(item);
+    if (itemAt < 0) continue;
+    if (words.some(w => {
+      const at = sentence.indexOf(w);
+      return at > itemAt;
+    })) return true;
+  }
+  return false;
+}
+
+function normalizeKey(key){
+  const k = String(key).trim();
+  return KEY_ALIASES[k] || k;
+}
+function parseDirectives(text){
+  const directives = [];
+  for (const rawLine of String(text || "").split("\n")){
+    const line = rawLine.replace(/^[\s\-*・]+/, "").trim();
+    const m = line.match(/^([^:：=]{1,20})[:：=]\s*(.+)$/);
+    if (m) directives.push({key: normalizeKey(m[1]), rawKey: m[1].trim(),
+      value: m[2].trim(), line: rawLine.trim()});
+  }
+  return directives;
+}
+function valueTokens(value){
+  return String(value).split(/[、・,/\s]+/)
+    .map(t => t.replace(/[のをはがにへと]$/, "").trim())
+    .filter(t => t.length >= 2);
+}
+function valuesCompatible(a, b){
+  /* 否定の有無が違えば衝突。「街灯」と「街灯なし」、「黒髪」と
+     「黒髪ではない」は、語が重なっていても同じ指定ではない。 */
+  const negated = v => /なし|ではない|じゃない|でなく|持たない|入れない/.test(String(v));
+  if (negated(a) !== negated(b)) return false;
+  /* 既知語彙で排他的な値が両方にあれば、語の重なりがあっても衝突。
+     例: 「黒髪ボウルカット」と「黒髪ロングヘア」は黒髪が重なるが髪型が違う。 */
+  const la = lexiconHits(a), lb = lexiconHits(b);
+  for (const category of Object.keys(la)){
+    if (!lb[category]) continue;
+    if ([...lb[category]].some(v => !la[category].has(v))) return false;
+  }
+  const na = String(a).replace(/[\s、。・]/g, "");
+  const nb = String(b).replace(/[\s、。・]/g, "");
+  if (na.includes(nb) || nb.includes(na)) return true;
+  const ta = new Set(valueTokens(a));
+  return valueTokens(b).some(t => ta.has(t));
+}
+function lexiconHits(text){
+  const hits = {}; // category -> Set(代表値)
+  /* 時間帯の漢字を含むが時間帯ではない語、夜明け（=朝）の言い換えを先に処理 */
+  const lower = String(text || "").toLowerCase()
+    .replace(/夜明け/g, "朝")
+    /* 時間帯・天気の漢字を含むが、その意味ではない複合語と比喩 */
+    .replace(/朝食|朝ごはん|昼食|夕食|晩ごはん|昼寝/g, "")
+    .replace(/夜叉|夜空のような|朝顔|昼顔|夕顔|雨戸/g, "")
+    .replace(/王朝|朝臣|晴れ着|霧島/g, "")
+    .replace(/(雪|雨|霧)のよう(な|に)/g, "")
+    /* 人名（暁子・朝子・夕美等）の時間帯漢字は時間帯ではない。
+       ただし後ろに助詞が続く場合だけ（今朝子供たち・朝美しい光を
+       人名と誤認しない）。 */
+    .replace(/(暁|朝|夕|宵|昼)(子|美|乃|香|菜)(?=[がはのにをと、。\s]|$)/g, "");
+  for (const {category, values} of LEXICON){
+    for (const [canonical, words] of Object.entries(values)){
+      for (const w of words){
+        const word = w.toLowerCase();
+        /* 英語は単語境界で見る（knight の night、bundle の bun を拾わない） */
+        const isAscii = /^[\x00-\x7f]+$/.test(word);
+        const positions = [];
+        if (isAscii){
+          const re = new RegExp("\\b" + word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g");
+          let mm;
+          while ((mm = re.exec(lower))) positions.push(mm.index);
+        } else {
+          let at = lower.indexOf(word);
+          while (at >= 0){ positions.push(at); at = lower.indexOf(word, at + word.length); }
+        }
+        let found = false;
+        for (const at of positions){
+          /* 「黒髪ではない」「not mirror-shiny」のような否定は数えない */
+          const after = lower.slice(at + word.length, at + word.length + 6);
+          const before = lower.slice(Math.max(0, at - 24), at);
+          if (/^(ではない|じゃない|でなく|なし)/.test(after)) continue;
+          /* "never bounces or floats" の floats まで否定が届く */
+          if (/\b(not|no|never)\b[^.。]*$/.test(before)) continue;
+          found = true;
+          break;
+        }
+        if (found){
+          (hits[category] = hits[category] || new Set()).add(canonical);
+          break;
+        }
+      }
+    }
+  }
+  return hits;
+}
+/* 意図的差異の宣言を取り出す。欄への記入と、本文中の宣言行の両方を受ける。
+   宣言行は行頭の書式だけを認める。文中の「意図的差異はなし」のような
+   言及で、その行全体が判定からも結合出力からも消えてはならない。 */
+function extractOverrides(cut){
+  const lines = [];
+  const kept = [];
+  for (const line of String(cut.prompt || "").split("\n")){
+    const m = line.trim().match(
+      /^(?:【意図的差異】|意図的差異[:：]|@override\b|cleaner:allow\b)\s*(.*)$/);
+    if (m) lines.push(m[1]);
+    else kept.push(line);
+  }
+  const text = [cut.overrides || "", ...lines].join("\n");
+  return {text, directives: parseDirectives(text), prompt: kept.join("\n")};
+}
+function isIntentional(overrides, keyOrCategory, value){
+  if (overrides.directives.some(d => d.key === keyOrCategory)) return true;
+  if (overrides.text.includes(keyOrCategory)) return true;
+  if (value && overrides.text.includes(value)) return true;
+  return false;
+}
+/* カテゴリごとに対応する宣言キー。照明の宣言で髪色まで免罪しない。
+   時間帯と照明の相互免罪はキーではなく値のカバーで判定する
+   （「照明：真昼の直射日光」の宣言は真昼という値で時間帯も覆うが、
+   「照明：ろうそく」の宣言で真昼のドリフトは消えない）。 */
+const CATEGORY_KEYS = {
+  "髪色": ["髪色","キャラクター"],
+  "髪の長さ": ["髪型","キャラクター"],
+  "髪型": ["髪型","キャラクター"],
+  "瞳の色": ["瞳","キャラクター"],
+  "時間帯": ["時間帯"],
+  "照明": ["照明"],
+  "画風": ["スタイル"],
+  "色調": ["色調","スタイル"],
+  "天気": ["天気"],
+  "動き": ["アクション","物理"],
+  "質感": ["スタイル"],
+};
+function isDriftDeclared(overrides, category, drift){
+  const keys = [category, ...(CATEGORY_KEYS[category] || [])];
+  if (overrides.directives.some(d => keys.includes(d.key))) return true;
+  if (overrides.text.includes(category)) return true;
+  /* 値で宣言する場合は、ドリフトした値すべてに触れている必要がある */
+  const declared = lexiconHits(overrides.text)[category];
+  return drift.every(v => overrides.text.includes(v) || (declared && declared.has(v)));
+}
+/* 「剣を持ち替える」は剣だけの遷移。免罪の対象は「持ち替え」の
+   直前の「を」の目的語だけ（完全一致。短剣の持ち替えで剣は免罪されない）。
+   目的語のない「持ち替える」は全体に効く。
+   認めるのは肯定形だけ。否定形の列挙は追いつかないので、
+   持ち替える／持ち替えた／持ち替えて（＋いないは除く）／持ち替え
+   の形以外は遷移として数えない。表記ゆれ（持ちかえ・持ち換え）も受ける。 */
+function transfersItem(text, item){
+  const verbRe = /持ち(?:替え|かえ|換え)(る|た|て|ます|ました)?/g;
+  for (const clause of String(text).split(/[。、\n]/)){
+    let m;
+    verbRe.lastIndex = 0;
+    while ((m = verbRe.exec(clause))){
+      const suffix = m[1] || "";
+      const after = clause.slice(m.index + m[0].length, m.index + m[0].length + 8);
+      /* 肯定形の判定：て＋いる／いない、る＋ことなく、は＋しない等は除く */
+      if (suffix === "て" && /^い/.test(after)) continue;
+      if (suffix === "る" && /^(ことなく|ことはない|つもり)/.test(after)) continue;
+      if (!suffix && clause.slice(m.index + m[0].length).trim()) continue;
+      const before = clause.slice(0, m.index);
+      const woAt = before.lastIndexOf("を");
+      if (woAt < 0) return true; // 目的語なし＝全体の遷移
+      /* 目的語は「を」の直前の名詞句。主語や場所の助詞より後ろを取る */
+      const object = before.slice(0, woAt)
+        .split(/[はがにでへ]/).pop().trim()
+        .replace(/^(重い|大きな|大きい|小さい|長い|短い)/, "");
+      if (object.split("と").some(o => o.trim() === item)) return true;
+    }
+  }
+  return false;
+}
+function handItems(text){
+  const found = []; // {item, side, owner}
+  const clean = s => s.split("、").pop()
+    .replace(/^.*?(は|が)/, "")
+    .replace(/^(重い|大きな|大きい|小さい|長い|短い)/, "").trim();
+  /* 文の主語（〜は）を持ち主として拾う。Aの封筒とBの封筒を
+     同じ物の移動とみなさないため。 */
+  const ownerOf = (full, at) => {
+    const clauseStart = Math.max(
+      full.lastIndexOf("。", at), full.lastIndexOf("、", at),
+      full.lastIndexOf("\n", at)) + 1;
+    const clause = full.slice(clauseStart, at);
+    const m = clause.match(/^([^、。]{1,10}?)(?:は|が)/);
+    return m ? m[1].trim() : null;
+  };
+  let m;
+  const ownerSide = /([^、。]{1,10})の(左手|右手)の([^、。をにはが]{1,12})/g;
+  while ((m = ownerSide.exec(text)))
+    found.push({owner: clean(m[1]), side: m[2], item: clean(m[3])});
+  const sideFirst = /(左手|右手)(?:に|で)([^、。を]{1,12})を(?:持|掲げ|握|構え|振|差し出|突き出)/g;
+  while ((m = sideFirst.exec(text)))
+    found.push({owner: ownerOf(text, m.index), side: m[1], item: clean(m[2])});
+  const itemFirst = /([^、。]{1,12})を(左手|右手)(?:に|で)(?:持|掲げ|握|構え|振|差し出|突き出)/g;
+  while ((m = itemFirst.exec(text)))
+    found.push({owner: ownerOf(text, m.index), side: m[2], item: clean(m[1])});
+  const heldIn = /([^、。]{1,12})は(左手|右手)にある/g;
+  while ((m = heldIn.exec(text)))
+    found.push({owner: ownerOf(text, m.index), side: m[2], item: clean(m[1])});
+  const sideHas = /(左手|右手)には([^、。を]{1,12})がある/g;
+  while ((m = sideHas.exec(text)))
+    found.push({owner: ownerOf(text, m.index), side: m[1], item: clean(m[2])});
+  const sideOf = /(左手|右手)の([^、。をにはが]{1,12})(?=[、。をにはが]|$)/g;
+  while ((m = sideOf.exec(text))){
+    const item = clean(m[2]);
+    if (item && !found.some(f => f.item === item && f.side === m[1]))
+      found.push({owner: ownerOf(text, m.index), side: m[1], item});
+  }
+  return found;
+}
+function presenceItems(text){
+  const present = [], absent = [];
+  let m;
+  const presentRe = /([^、。]{1,12})を(?:持つ|持った|持っている|掲げる|掲げた)/g;
+  const absentRe = /([^、。]{1,12}?)(?:なし|を持たない|を持っていない)/g;
+  const clean = s => s.split("、").pop()
+    .replace(/^.*?(は|が|に|で)/, "")
+    .replace(/^(両手で|片手で|右手で|左手で)/, "")
+    .replace(/^(重い|大きな|大きい|小さい|長い|短い)/, "").trim();
+  while ((m = presentRe.exec(text))) present.push(clean(m[1]));
+  while ((m = absentRe.exec(text))) absent.push(clean(m[1]));
+  return {present, absent};
+}
+
+/* ヘッダーで「なし／持たない／入れない」と宣言された品目。
+   例: 「旗：今回はなし」「長椅子なしで石畳」「現代的な椅子・照明は入れない」
+   照明のような汎用キーは品目として扱わない。 */
+const GENERIC_KEYS = new Set(["照明","時間帯","スタイル","キャラクター","場所","天気","色調"]);
+function absentItems(headerText){
+  const items = new Set();
+  for (const d of parseDirectives(headerText)){
+    if (/なし|持たない|入れない|禁止/.test(d.value) && !GENERIC_KEYS.has(d.key))
+      items.add(d.key);
+  }
+  const re = /([^、。：:\n]{1,16}?)(?:なし|は持たない|を持たない|は入れない|を入れない|は禁止)/g;
+  let m;
+  while ((m = re.exec(String(headerText || "")))){
+    for (const part of m[1].split("・")){
+      const item = part.split("、").pop()
+        .replace(/^.*?(は|が)/, "").replace(/^(今回は|この場面では)/, "").trim();
+      if (item && item.length <= 10 && !GENERIC_KEYS.has(item)) items.add(item);
+    }
+  }
+  return [...items];
+}
+function positiveOccurrence(text, item){
+  let at = String(text).indexOf(item);
+  while (at >= 0){
+    const after = String(text).slice(at + item.length, at + item.length + 8);
+    const before = String(text).slice(Math.max(0, at - 2), at);
+    /* 否定・処分の文脈と、複合語（旗手・旗色・旗艦・真剣）は違反に数えない */
+    if (!/^(なし|は持たない|を持たない|を持たず|は持たず|はない|もない|は入れない|を入れない|ではない)/.test(after)
+        && !/^(は|を)(置いた|置いて|置く|手放した|渡した|しまった)/.test(after)
+        && !/^(手|色|艦|揚げ|印)/.test(after)
+        && !before.endsWith("真"))
+      return true;
+    at = String(text).indexOf(item, at + item.length);
+  }
+  return false;
+}
+
+/**
+ * headerText: 共有ヘッダー
+ * cuts: [{prompt, overrides}]
+ * options: {standalone: 各カット単体生成か}
+ * 戻り値: {findings, intentional, notes}
+ */
+function analyzePrompts(headerText, cuts, options = {}){
+  const findings = [], intentional = [], notes = [];
+  const headerDirectives = parseDirectives(headerText);
+  const headerByKey = {};
+  for (const d of headerDirectives) headerByKey[d.key] = d;
+  const headerLex = lexiconHits(headerText);
+
+  const prepared = cuts.map((cut, i) => {
+    const ov = extractOverrides(cut);
+    return {index: i, shot_id: "S" + String(i + 1).padStart(2, "0"),
+      prompt: ov.prompt, overrides: ov,
+      directives: parseDirectives(ov.prompt), lex: lexiconHits(ov.prompt)};
+  });
+  for (const cut of prepared)
+    for (const d of cut.overrides.directives)
+      intentional.push({shot_id: cut.shot_id, key: d.key, value: d.value});
+
+  const add = (level, cut, rule, title, evidence, suggestion) =>
+    findings.push({level, shot_id: cut.shot_id, rule, title, evidence, suggestion});
+
+  /* --- ヘッダー内部の矛盾と「なし」宣言の違反 ---
+     実例: 教会シーンの前提に「旗：今回はなし」と「旗の重みと風の抵抗」が
+     同居していた（前作の物理条件の残り）。 */
+  const absent = absentItems(headerText);
+  for (const item of absent){
+    const offending = String(headerText).split("\n")
+      .filter(line => !/なし|持たない|入れない|禁止/.test(line))
+      .find(line => line.includes(item));
+    if (offending){
+      findings.push({level: "中", shot_id: "ヘッダー", rule: "header_internal",
+        title: `ヘッダー内部の矛盾（${item}）`,
+        evidence: `ヘッダーで「${item}なし」と宣言しているのに、別の行に「${offending.trim()}」とある。`,
+        suggestion: "前シーンの条件の残りでないか確認し、不要なら行を消すか宣言を直す。"});
+    }
+    for (const cut of prepared){
+      if (positiveOccurrence(cut.prompt, item)
+          && !isIntentional(cut.overrides, item, null)){
+        add("高", cut, "header_absence", `「なし」宣言の違反（${item}）`,
+          `ヘッダーは「${item}なし」だが、${cut.shot_id}の描写に「${item}」が現れている。`,
+          "描写から外すか、意図的なら「意図的な差異」欄に宣言する。");
+      }
+    }
+  }
+
+  /* --- ヘッダーとの衝突（キー：値） --- */
+  for (const cut of prepared){
+    for (const d of cut.directives){
+      const header = headerByKey[d.key];
+      if (!header) continue;
+      if (valuesCompatible(header.value, d.value)){
+        notes.push(`${cut.shot_id}: 「${d.key}」をヘッダーと同じ内容で再掲しています。再掲は将来のドリフト源なので、結合に任せてカット側から消すのが安全です。`);
+      } else if (!isIntentional(cut.overrides, d.key, d.value)){
+        add("高", cut, "header_conflict", `全体指定との衝突（${d.key}）`,
+          `ヘッダーは「${d.key}：${header.value}」だが、${cut.shot_id}では「${d.key}：${d.value}」と書かれている。`,
+          "ヘッダーに合わせるか、意図的なら「意図的な差異」欄に宣言する。");
+      }
+    }
+  }
+
+  /* --- ヘッダーとの衝突（自由文の語彙） --- */
+  for (const cut of prepared){
+    for (const [category, headerValues] of Object.entries(headerLex)){
+      const cutValues = cut.lex[category];
+      if (!cutValues) continue;
+      const drift = [...cutValues].filter(v => !headerValues.has(v));
+      /* ヘッダーと一致する値が同居していても、排他的な値があればドリフト。
+         例: 「黒髪ではない茶髪」は黒髪と茶髪の両方が検出される。 */
+      if (drift.length && !isDriftDeclared(cut.overrides, category, drift)){
+        /* 自由文の語彙照合は同字異義（人名・複合語・比喩）の誤検出を
+           避けきれないため、「参考」として中までに格下げする。
+           キー：値の照合（高）が主役で、自由文は補助である。 */
+        add("中", cut, "header_drift", `共有ヘッダーのドリフト（${category}・自由文参考）`,
+          `ヘッダーの${category}は「${[...headerValues].join("・")}」だが、${cut.shot_id}の描写は「${drift.join("・")}」になっている。`,
+          "描写をヘッダーに合わせるか、意図的なら「意図的な差異」欄に宣言する。");
+      }
+    }
+  }
+
+  /* --- カット同士の変化（ヘッダー未定義の属性のみ） --- */
+  const seenDirective = {}; // key -> {value, shot_id}
+  const seenLex = {};       // category -> {values:Set, shot_id}
+  const seenHand = {};      // item -> {side, shot_id}
+  const seenPresence = {};  // item -> {present:boolean, shot_id}
+  const KEY_TRANSITION_SCOPE = {
+    "衣装": "clothing", "キャラクター": "clothing",
+    "時間帯": "time", "照明": "time", "天気": "time",
+    "場所": "location",
+  };
+  const CATEGORY_TRANSITION_SCOPE = {
+    "時間帯": "time", "照明": "time", "天気": "time",
+  };
+  for (const cut of prepared){
+    const prevPrompt = cut.index > 0 ? prepared[cut.index - 1].prompt : "";
+
+    for (const d of cut.directives){
+      if (VARIABLE_KEYS.has(d.key) || headerByKey[d.key]) continue;
+      const seen = seenDirective[d.key];
+      if (seen && !valuesCompatible(seen.value, d.value)
+          && !transitionFor(cut.prompt, KEY_TRANSITION_SCOPE[d.key])
+          && !isIntentional(cut.overrides, d.key, d.value)){
+        add("中", cut, "cut_vs_cut", `カット間の指定変化（${d.key}）`,
+          `${seen.shot_id}では「${d.key}：${seen.value}」、${cut.shot_id}では「${d.key}：${d.value}」で、遷移や意図的差異の宣言がない。`,
+          "変化の理由（着替え・時間経過等）を描写に書くか、意図的差異として宣言する。");
+      }
+      seenDirective[d.key] = {value: d.value, shot_id: cut.shot_id};
+    }
+
+    for (const [category, values] of Object.entries(cut.lex)){
+      if (headerLex[category]) continue;
+      const seen = seenLex[category];
+      if (seen && ![...values].some(v => seen.values.has(v))
+          && !transitionFor(cut.prompt, CATEGORY_TRANSITION_SCOPE[category])
+          && !isDriftDeclared(cut.overrides, category, [...values])){
+        add("中", cut, "cut_vs_cut_lexicon", `カット間の描写変化（${category}・自由文参考）`,
+          `${seen.shot_id}の${category}は「${[...seen.values].join("・")}」、${cut.shot_id}では「${[...values].join("・")}」に変わっている。`,
+          "意図的な変化なら遷移を描写するか、意図的差異として宣言する。");
+      }
+      seenLex[category] = {values, shot_id: cut.shot_id};
+    }
+
+    for (const {item, side, owner} of handItems(cut.prompt)){
+      const key = (owner || "") + "\0" + item;
+      /* 持ち主が分かる場合は持ち主ごとに比べる。分からない場合は
+         同じ品目の直近の記録と比べる。 */
+      let seen = seenHand[key] || seenHand["\0" + item];
+      if (!seen && !owner)
+        seen = Object.entries(seenHand)
+          .filter(([k]) => k.endsWith("\0" + item))
+          .map(([, v]) => v).pop();
+      if (seen && seen.side !== side && !transfersItem(cut.prompt, item)
+          && !isIntentional(cut.overrides, item, side)){
+        add("高", cut, "hand_switch", "小道具の左右遷移（要確認）",
+          `${seen.shot_id}では「${item}」は${seen.side}、${cut.shot_id}では${side}で、持ち替えの描写がない。`,
+          "持ち替える描写を入れるか、保持手を合わせる。");
+      }
+      seenHand[key] = {side, shot_id: cut.shot_id};
+    }
+
+    const {present, absent} = presenceItems(cut.prompt);
+    const presenceTransition = item =>
+      itemTransition(cut.prompt, item,
+        ["置いた","渡した","手放した","しまう","拾った","受け取った"])
+      || itemTransition(prevPrompt, item,
+        ["置いた","渡した","手放した","しまう","拾った","受け取った"]);
+    for (const item of present){
+      const seen = seenPresence[item];
+      if (seen && !seen.present && !presenceTransition(item)
+          && !isIntentional(cut.overrides, item, null))
+        add("中", cut, "presence_flip", "所持品の有無の反転",
+          `${seen.shot_id}では「${item}なし」だったが、${cut.shot_id}では持っている。入手の描写がない。`,
+          "入手の描写を入れるか、意図的差異として宣言する。");
+      seenPresence[item] = {present: true, shot_id: cut.shot_id};
+    }
+    for (const item of absent){
+      const seen = seenPresence[item];
+      if (seen && seen.present && !presenceTransition(item)
+          && !isIntentional(cut.overrides, item, null))
+        add("中", cut, "presence_flip", "所持品の有無の反転",
+          `${seen.shot_id}では「${item}」を持っていたが、${cut.shot_id}では「${item}なし」で、手放す描写がない。`,
+          "置く・渡す等の描写を入れるか、意図的差異として宣言する。");
+      seenPresence[item] = {present: false, shot_id: cut.shot_id};
+    }
+
+    /* --- 単体生成時の指定漏れ --- */
+    if (options.standalone && cut.prompt.trim()){
+      for (const d of headerDirectives){
+        if (VARIABLE_KEYS.has(d.key)) continue;
+        if (cut.directives.some(cd => cd.key === d.key)) continue;
+        const tokens = valueTokens(d.value);
+        if (tokens.length && !tokens.some(t => cut.prompt.includes(t))
+            && !isIntentional(cut.overrides, d.key, null)){
+          add("低", cut, "header_omission", `全体指定の漏れ（${d.key}）`,
+            `単体生成なのに、${cut.shot_id}のプロンプトにヘッダーの「${d.key}：${d.value}」に触れる語がない。生成ごとに解釈がぶれる恐れがある。`,
+            "ヘッダーを結合して生成するか、カット側に指定を明記する。");
+        }
+      }
+    }
+  }
+
+  return {findings, intentional, notes};
+}
+
+/* ヘッダー＋カットを結合。意図的差異はヘッダーの該当行を置き換える。 */
+function composePrompts(headerText, cuts){
+  const headerLines = String(headerText || "").split("\n")
+    .map(l => l.trim()).filter(Boolean);
+  /* 空欄カットは出力しないが、Shot番号は画面上の番号を保つ */
+  return cuts.map((cut, i) => ({cut, i}))
+    .filter(({cut}) => String(cut.prompt || "").trim()
+      || String(cut.overrides || "").trim())
+    .map(({cut, i}) => {
+    const ov = extractOverrides(cut);
+    const replaced = new Set();
+    /* 値で宣言された差異（例: 宣言欄「回想では金髪」）は、ヘッダー行の
+       該当語を置き換える。黒髪と金髪が同居したまま生成に渡さない。 */
+    const declaredLex = lexiconHits(ov.text);
+    const lines = headerLines.map(line => {
+      const d = parseDirectives(line)[0];
+      if (!d) return line;
+      const override = ov.directives.find(o => o.key === d.key);
+      if (override){
+        replaced.add(d.key);
+        return `${d.rawKey}：${override.value.replace(/[（(].*?[）)]\s*$/, "").trim()}`;
+      }
+      let value = d.value;
+      for (const [category, headerValues] of Object.entries(lexiconHits(d.value))){
+        const declared = declaredLex[category];
+        if (!declared) continue;
+        const drift = [...declared].filter(v => !headerValues.has(v));
+        for (const v of drift)
+          for (const hv of headerValues)
+            if (value.includes(hv)) value = value.replace(hv, v);
+      }
+      return value === d.value ? line : `${d.rawKey}：${value}`;
+    });
+    for (const o of ov.directives)
+      if (!replaced.has(o.key)
+          && !headerLines.some(l => (parseDirectives(l)[0] || {}).key === o.key))
+        lines.push(`${o.rawKey}：${o.value.replace(/[（(].*?[）)]\s*$/, "").trim()}`);
+    const body = ov.prompt.split("\n").map(l => l.trim()).filter(Boolean)
+      .flatMap(line => {
+        const d = parseDirectives(line)[0];
+        if (!d) return [line];
+        const headerLine = headerLines.find(
+          hl => (parseDirectives(hl)[0] || {}).key === d.key);
+        if (!headerLine) return [line];
+        const headerValue = parseDirectives(headerLine)[0].value;
+        /* 再掲と宣言済み差異は結合で吸収する。未宣言の衝突は
+           黙って落とさず、要確認として残す。 */
+        if (valuesCompatible(headerValue, d.value)
+            || ov.directives.some(o => o.key === d.key)) return [];
+        return [`⚠要確認（全体指定と衝突）: ${line}`];
+      });
+    return `--- Shot ${i + 1} ---\n${lines.join("\n")}\n${body.join("\n")}`;
+  }).join("\n\n");
+}
+/* CORE END */
+
+/* ---------------- UI ---------------- */
+const $ = id => document.getElementById(id);
+const HEADER_SAMPLE = [
+  "キャラクター：短い黒髪ボウルカット、鎖帷子と白い胸当て、青い前垂れに金色の百合紋",
+  "照明：夕暮れ、街灯の暖かい光",
+  "スタイル：水彩アニメ、暖色の色調",
+].join("\n");
+const SAMPLES = {
+  broken: [
+    {prompt: "正面からゆっくり歩いてくる。左手に封筒を持つ。表情は真剣。", overrides: ""},
+    {prompt: "茶髪ロングヘアの少女が右手に封筒を持つ。真昼の直射日光が差す。", overrides: ""},
+    {prompt: "回想シーン。幼い頃の姿で微笑む。照明：真昼の直射日光", overrides: "照明：真昼の直射日光（回想）"},
+    {prompt: "写真風の実写、寒色の色調。封筒なしで振り返る。", overrides: ""},
+  ],
+  fixed: [
+    {prompt: "正面からゆっくり歩いてくる。左手に封筒を持つ。表情は真剣。", overrides: ""},
+    {prompt: "両手で重い旗を掲げる。甲冑の重さで膝が沈み、布が一拍遅れて揺れる。", overrides: ""},
+    {prompt: "回想シーン。幼い頃の姿で微笑む。照明：真昼の直射日光", overrides: "照明：真昼の直射日光（回想）"},
+    {prompt: "夕方の街灯の下、封筒を左手に持って振り返る。旗は置いた。", overrides: ""},
+  ],
+};
+let lastReportText = "";
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g,
+    c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function setStatus(msg){ $("status").textContent = msg; }
+
+function renderCuts(cuts){
+  const box = $("cuts");
+  box.innerHTML = "";
+  cuts.forEach((cut, i) => {
+    const div = document.createElement("div");
+    div.className = "cut";
+    div.innerHTML =
+      `<div class="cut-head"><strong>Shot ${i + 1}</strong>
+       <button type="button" class="ghost small" data-remove="${i}">削除</button></div>
+       <label>カットプロンプト</label>
+       <textarea rows="3" data-prompt="${i}" aria-label="Shot ${i + 1} のプロンプト"></textarea>
+       <label>意図的な差異（任意）</label>
+       <input type="text" data-overrides="${i}" placeholder="例: 照明：真昼の直射日光（回想）">`;
+    div.querySelector("[data-prompt]").value = cut.prompt;
+    div.querySelector("[data-overrides]").value = cut.overrides || "";
+    box.appendChild(div);
+  });
+  box.querySelectorAll("[data-remove]").forEach(btn =>
+    btn.addEventListener("click", () => {
+      const cuts = collectCuts();
+      if (cuts.length <= 1) return;
+      cuts.splice(Number(btn.dataset.remove), 1);
+      renderCuts(cuts);
+    }));
+}
+function collectCuts(){
+  /* 空欄も含めて画面の並びのまま返す。空欄を除くと、削除ボタンや
+     レポートのShot番号が画面上の番号とずれる。 */
+  return [...document.querySelectorAll(".cut")].map(div => ({
+    prompt: div.querySelector("[data-prompt]").value.trim(),
+    overrides: div.querySelector("[data-overrides]").value.trim(),
+  }));
+}
+
+function runAnalyze(){
+  const header = $("header").value;
+  const cuts = collectCuts();
+  if (!header.trim() || !cuts.some(c => c.prompt || c.overrides)){
+    setStatus("共有ヘッダーとカットプロンプトを入力してください。");
+    return;
+  }
+  const {findings, intentional, notes} =
+    analyzePrompts(header, cuts, {standalone: $("standalone").checked});
+  const counts = {高: 0, 中: 0, 低: 0};
+  findings.forEach(f => counts[f.level]++);
+  setStatus(findings.length
+    ? `矛盾の疑い ${findings.length}件（高 ${counts.高} / 中 ${counts.中} / 低 ${counts.低}）、意図的差異 ${intentional.length}件`
+    : `矛盾の疑いは見つかりませんでした。意図的差異 ${intentional.length}件。`);
+  const cls = {高: "high", 中: "mid", 低: "low"};
+  let html = findings.map(f =>
+    `<div class="finding ${cls[f.level]}">
+       <span class="badge">疑い：${f.level}</span>
+       <strong>${escapeHtml(f.shot_id)} | ${escapeHtml(f.title)}</strong>
+       <p><span class="label">理由</span> ${escapeHtml(f.evidence)}</p>
+       <p><span class="label">修正ヒント</span> ${escapeHtml(f.suggestion)}</p>
+     </div>`).join("");
+  if (!findings.length)
+    html += `<div class="finding ok"><strong>検出なし</strong>
+      <p>ただし、言い換えによるドリフトは読み取れません。</p></div>`;
+  html += intentional.map(d =>
+    `<div class="finding intentional">
+       <span class="badge">意図的差異</span>
+       <strong>${escapeHtml(d.shot_id)} | ${escapeHtml(d.key)}：${escapeHtml(d.value)}</strong>
+       <p>宣言済みのため衝突として扱っていません。結合済みプロンプトではヘッダーの該当行を置き換えます。</p>
+     </div>`).join("");
+  html += notes.map(n =>
+    `<div class="finding low"><span class="badge">メモ</span><p>${escapeHtml(n)}</p></div>`).join("");
+  $("report").innerHTML = html;
+  $("composedOut").value = composePrompts(header, cuts);
+  lastReportText = [
+    ...findings.map(f =>
+      `[疑い：${f.level}] ${f.shot_id} | ${f.title}\n  理由: ${f.evidence}\n  修正ヒント: ${f.suggestion}`),
+    ...intentional.map(d => `[意図的差異] ${d.shot_id} | ${d.key}：${d.value}`),
+    ...notes.map(n => `[メモ] ${n}`),
+  ].join("\n\n") || "検出なし";
+}
+
+$("addCut").addEventListener("click", () => {
+  const cuts = collectCuts();
+  cuts.push({prompt: "", overrides: ""});
+  renderCuts(cuts);
+});
+$("loadBroken").addEventListener("click", () => { renderCuts(SAMPLES.broken); runAnalyze(); });
+$("loadFixed").addEventListener("click", () => { renderCuts(SAMPLES.fixed); runAnalyze(); });
+$("analyze").addEventListener("click", runAnalyze);
+$("standalone").addEventListener("change", runAnalyze);
+$("copyReport").addEventListener("click", async () => {
+  if (!lastReportText){ setStatus("先に矛盾チェックを実行してください。"); return; }
+  try { await navigator.clipboard.writeText(lastReportText); setStatus("レポートをコピーしました。"); }
+  catch { setStatus("クリップボードを使えませんでした。"); }
+});
+$("copyComposed").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("composedOut").value); setStatus("結合済みプロンプトをコピーしました。"); }
+  catch { setStatus("クリップボードを使えませんでした。"); }
+});
+
+/* 入力の自動保存とJSON入出力 */
+const SAVE_SLOT = "continuity-checker-mvp-input";
+function saveInput(){
+  try {
+    localStorage.setItem(SAVE_SLOT, JSON.stringify({
+      header: $("header").value,
+      standalone: $("standalone").checked,
+      cuts: collectCuts(),
+    }));
+  } catch { /* 保存できない環境では黙って諦める */ }
+}
+document.addEventListener("input", saveInput);
+$("exportJson").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify({
+    header: $("header").value,
+    standalone: $("standalone").checked,
+    cuts: collectCuts(),
+  }, null, 2)], {type: "application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "continuity-input.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+$("importJson").addEventListener("click", () => $("importFile").click());
+$("importFile").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (typeof data.header !== "string" || !Array.isArray(data.cuts))
+      throw new Error("header と cuts が必要です");
+    $("header").value = data.header;
+    $("standalone").checked = Boolean(data.standalone);
+    renderCuts(data.cuts.map(c => ({
+      prompt: String(c.prompt || ""), overrides: String(c.overrides || "")})));
+    saveInput();
+    runAnalyze();
+  } catch (err) {
+    setStatus("JSONを読み込めませんでした: " + err.message);
+  }
+  e.target.value = "";
+});
+
+let restored = null;
+try { restored = JSON.parse(localStorage.getItem(SAVE_SLOT)); } catch { restored = null; }
+if (restored && typeof restored.header === "string"
+    && Array.isArray(restored.cuts) && restored.cuts.length){
+  $("header").value = restored.header;
+  $("standalone").checked = Boolean(restored.standalone);
+  renderCuts(restored.cuts);
+} else {
+  $("header").value = HEADER_SAMPLE;
+  renderCuts(SAMPLES.broken);
+}
+runAnalyze();
+</script>
+</body>
+</html>

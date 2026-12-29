@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Between Cuts — Continuity Supervisor for AI Video</title>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;padding:16px;line-height:1.6;
+    background:#f7f5f0;color:#222}
+  h1{font-size:1.2rem} h2{font-size:1rem;margin-top:1.6em}
+  textarea,input,select{width:100%;box-sizing:border-box;padding:8px;
+    border:1px solid #bbb;border-radius:8px;font:inherit;background:#fff}
+  textarea{min-height:7em}
+  button{padding:8px 14px;border:0;border-radius:8px;background:#345;
+    color:#fff;font:inherit;margin:6px 6px 6px 0}
+  button.sub{background:#888}
+  .card{background:#fff;border:1px solid #ddd;border-radius:12px;
+    padding:12px;margin:10px 0}
+  .finding{border-left:4px solid #c0392b;padding:4px 10px;margin:8px 0;
+    background:#fdf3f2}
+  .finding.mid{border-color:#e67e22;background:#fdf7ee}
+  .ok{color:#27713b}
+  pre{white-space:pre-wrap;background:#f0eee8;padding:10px;border-radius:8px}
+  .note{font-size:.9em;color:#555}
+</style>
+</head>
+<body>
+<h1>Between Cuts</h1>
+<p class="note">絵コンテ取り込み → 状態の確認・承認 → 連続性検査 →
+生成プロンプト出力までを1画面で行います。検出なしは継続性の保証ではありません。</p>
+
+<h2>1. 絵コンテMarkdown</h2>
+<textarea id="storyboard" placeholder="- キャラクター：短い黒髪&#10;- 旗：今回はなし&#10;&#10;### CUT 1 扉が開く&#10;本文…"></textarea>
+<button id="importBtn">絵コンテを取り込む</button>
+<button id="sampleBtn" class="sub">サンプルを入れる</button>
+
+<h2>2. AI抽出（任意・BYOK）</h2>
+<p class="note">APIキーはこのタブのセッション内だけに保持し、保存も送信先以外への
+送信もしません。抽出結果はすべて「未承認（proposed）」として入り、
+承認するまで生成プロンプトには反映されません。
+公開サービスとして使う場合はサーバー側のキー管理が必要です。</p>
+<input id="apiKey" type="password" placeholder="APIキー（セッション内のみ）">
+<input id="endpoint" placeholder="エンドポイント（OpenAI互換 chat/completions）">
+<input id="modelName" placeholder="モデル名">
+<button id="extractBtn">AIで状態を抽出する</button>
+<div id="extractStatus" aria-live="polite"></div>
+
+<h2>3. カットと状態（JSONで編集・承認）</h2>
+<p class="note">各カットの状態JSONを編集できます。provenance の status を
+approved / edited にしたフィールドだけが生成プロンプトへ反映されます。
+退場は exits に人物IDを書きます。</p>
+<div id="shots"></div>
+<button id="inheritBtn" class="sub">前カットから状態を継承する</button>
+<button id="approveAllBtn" class="sub">すべて承認する</button>
+
+<h2>4. 検査と生成プロンプト</h2>
+<button id="checkBtn">連続性を検査する</button>
+<button id="reportBtn" class="sub">レポート（Markdown）をダウンロード</button>
+<div id="results" aria-live="polite"></div>
+
+<script>
+/* 空間・カメラ連続性の判定（DESIGN.md B節）
+ *
+ * 共通モデルの axes / camera / screen_position / gaze / world_position を
+ * 構造化入力として受け取り、180度ルール・画面位置の反転・視線の整合・
+ * 相対位置の変化を検査する。自由文からの推定はしない（構造化＋承認が正）。
+ */
+"use strict";
+
+const MOVE_EVENT_TYPES = new Set(
+  ["axis_cross", "camera_move", "character_move", "move"]);
+const MOVE_WORDS = ["回り込", "軸を越え", "軸をまた", "移動して", "歩いて回"];
+
+function hasMoveEvent(shot){
+  for (const c of shot.state_changes || []){
+    if (c && typeof c === "object" && MOVE_EVENT_TYPES.has(c.type)) return true;
+    if (typeof c === "string" && MOVE_WORDS.some(w => c.includes(w))) return true;
+  }
+  const text = (shot.prompt || "") + " " + (shot.summary || "");
+  if (MOVE_WORDS.some(w => text.includes(w))) return true;
+  const movement = (shot.camera && shot.camera.movement) || "";
+  return /cross|orbit|arc|回り込/.test(movement);
+}
+
+function checkSpatial(model){
+  const findings = [];
+  const axes = {};
+  for (const axis of model.axes || []) axes[axis.id] = axis;
+  const add = (level, shot, rule, title, evidence, suggestion) =>
+    findings.push({level, shot_id: shot.shot_id, rule, title,
+      evidence, suggestion});
+
+  const lastScreen = {};   // actor -> {x, shot_id, side}
+  const lastRelation = {}; // actor -> {relation, relative_to, shot_id}
+  let prevCamera = null;   // {axis_id, side, shot_id}
+
+  for (const shot of model.shots || []){
+    const camera = shot.camera || null;
+    const snap = shot.state_snapshot || {};
+
+    /* --- Camera Axis（180度ルール） --- */
+    if (camera && camera.axis_id && camera.side){
+      const axis = axes[camera.axis_id];
+      if (axis && axis.camera_side && camera.side !== axis.camera_side
+          && !hasMoveEvent(shot)){
+        add("高", shot, "axis_crossing", "イマジナリーライン越え（180度ルール）",
+          `軸「${camera.axis_id}」の基準カメラ側は「${axis.camera_side}」だが、`
+          + `${shot.shot_id}は「${camera.side}」から撮っており、`
+          + "軸を越える描写（カメラの回り込み・人物の移動）がない。",
+          "カメラ側を基準に合わせるか、回り込む描写を入れて軸越えを明示する。");
+      } else if (prevCamera && prevCamera.axis_id === camera.axis_id
+          && prevCamera.side !== camera.side && !hasMoveEvent(shot)){
+        add("高", shot, "axis_crossing", "イマジナリーライン越え（180度ルール）",
+          `${prevCamera.shot_id}は軸「${camera.axis_id}」の「${prevCamera.side}」側、`
+          + `${shot.shot_id}は「${camera.side}」側から撮っており、`
+          + "軸を越える描写がない。",
+          "カメラ側をそろえるか、回り込む描写を入れて軸越えを明示する。");
+      }
+      prevCamera = {axis_id: camera.axis_id, side: camera.side,
+        shot_id: shot.shot_id};
+    }
+
+    for (const [actor, raw] of Object.entries(snap)){
+      const state = raw || {};
+
+      /* --- Screen Position（画面位置の反転） --- */
+      const pos = state.screen_position;
+      if (pos && (pos.x === "left" || pos.x === "right")){
+        const seen = lastScreen[actor];
+        const side = camera ? camera.side : null;
+        if (seen && seen.x !== pos.x
+            && (!side || !seen.side || side === seen.side)
+            && !hasMoveEvent(shot)){
+          add("中", shot, "screen_position_flip", "画面位置の反転",
+            `${seen.shot_id}で ${actor} は画面${seen.x === "left" ? "左" : "右"}、`
+            + `${shot.shot_id}では画面${pos.x === "left" ? "左" : "右"}にいる。`
+            + "カメラ側は変わっておらず、移動の描写もない。",
+            "画面位置をそろえるか、移動・軸越えの描写を入れる。");
+        }
+        lastScreen[actor] = {x: pos.x, shot_id: shot.shot_id, side};
+      }
+
+      /* --- Gaze Direction（視線と相手の画面位置） --- */
+      const gaze = state.gaze;
+      if (gaze && gaze.target && (gaze.direction === "left"
+          || gaze.direction === "right")){
+        const target = snap[gaze.target];
+        const targetPos = target && target.screen_position;
+        const myPos = state.screen_position;
+        if (targetPos && myPos
+            && (targetPos.x === "left" || targetPos.x === "right")
+            && (myPos.x === "left" || myPos.x === "right")
+            && targetPos.x !== myPos.x){
+          const expected = targetPos.x === "right" ? "right" : "left";
+          if (gaze.direction !== expected){
+            add("中", shot, "gaze_mismatch", "視線方向の不整合",
+              `${actor} は画面${myPos.x === "left" ? "左" : "右"}から`
+              + `画面${targetPos.x === "left" ? "左" : "右"}の ${gaze.target} を`
+              + `見るはずだが、視線は${gaze.direction === "left" ? "左" : "右"}向きになっている。`,
+              "視線を相手のいる方向へ向けるか、画面位置を直す。");
+          }
+        }
+      }
+
+      /* --- Character Position（相対位置の変化） --- */
+      const world = state.world_position;
+      if (world && world.relation){
+        const seen = lastRelation[actor];
+        if (seen && seen.relative_to === world.relative_to
+            && seen.relation !== world.relation && !hasMoveEvent(shot)){
+          add("中", shot, "relation_change", "人物同士の相対位置の変化",
+            `${seen.shot_id}で ${actor} は ${world.relative_to} と「${seen.relation}」`
+            + `だったが、${shot.shot_id}では「${world.relation}」になっており、`
+            + "移動の描写がない。",
+            "移動の描写を入れるか、相対位置をそろえる。");
+        }
+        lastRelation[actor] = {relation: world.relation,
+          relative_to: world.relative_to, shot_id: shot.shot_id};
+      }
+    }
+  }
+  return findings;
+}
+
+const api = {checkSpatial, hasMoveEvent};
+if (typeof module !== "undefined" && module.exports) module.exports = api;
+if (typeof window !== "undefined") window.ContinuitySpatial = api;
+
+</script>
+<script>
+/* 物理状態遷移の判定（DESIGN.md C節）
+ *
+ * 動作フェーズの遷移グラフと、衣装状態（濡れ・汚れ・破損）・負傷の
+ * 単調性を検査する。状態が元へ戻るには、乾く・洗う・直す・治療する
+ * イベントの描写が必要である。
+ */
+"use strict";
+
+/* 姿勢・動作フェーズの許容遷移。ここにない遷移は「飛躍」として指摘する。
+ * 例: standing → kneeling は falling / kneeling_down を挟まないと不自然。 */
+const POSTURE_GRAPH = {
+  standing: ["standing", "walking", "staggering", "kneeling_down",
+             "sitting_down", "turning"],
+  walking: ["walking", "standing", "staggering", "turning", "running"],
+  running: ["running", "walking", "staggering", "falling"],
+  staggering: ["staggering", "standing", "falling", "kneeling_down"],
+  falling: ["falling", "kneeling", "lying", "staggering"],
+  kneeling_down: ["kneeling_down", "kneeling", "standing"],
+  kneeling: ["kneeling", "rising", "lying", "praying"],
+  praying: ["praying", "kneeling", "rising"],
+  lying: ["lying", "rising", "sitting"],
+  sitting_down: ["sitting_down", "sitting", "standing"],
+  sitting: ["sitting", "standing", "lying"],
+  rising: ["rising", "standing", "kneeling", "staggering"],
+  turning: ["turning", "standing", "walking"],
+};
+
+const RECOVERY_EVENTS = {
+  wet: ["dry", "drying", "乾か", "乾い", "着替え"],
+  dirty: ["clean", "wash", "洗", "拭", "着替え"],
+  damage: ["repair", "mend", "直し", "繕", "着替え"],
+  injury: ["treat", "heal", "治療", "手当", "包帯"],
+};
+
+function hasRecoveryEvent(shot, kind){
+  const words = RECOVERY_EVENTS[kind] || [];
+  for (const c of shot.state_changes || []){
+    if (c && typeof c === "object"
+        && words.some(w => String(c.type || "").includes(w))) return true;
+    if (typeof c === "string" && words.some(w => c.includes(w))) return true;
+  }
+  const text = (shot.prompt || "") + " " + (shot.summary || "");
+  return words.some(w => text.includes(w));
+}
+
+function checkPhysical(model){
+  const findings = [];
+  const add = (level, shot, rule, title, evidence, suggestion) =>
+    findings.push({level, shot_id: shot.shot_id, rule, title,
+      evidence, suggestion});
+  const last = {}; // actor -> {posture, shot_id, conditions:{item:{...}}, injuries:Set}
+
+  for (const shot of model.shots || []){
+    for (const [actor, raw] of Object.entries(shot.state_snapshot || {})){
+      const state = raw || {};
+      const seen = last[actor] || {conditions: {}, injuries: new Set()};
+
+      /* --- 姿勢フェーズの飛躍 --- */
+      if (state.posture && seen.posture && state.posture !== seen.posture){
+        const allowed = POSTURE_GRAPH[seen.posture];
+        if (allowed && !allowed.includes(state.posture)){
+          add("中", shot, "posture_jump", "動作フェーズの飛躍",
+            `${seen.shot_id}で ${actor} は「${seen.posture}」、`
+            + `${shot.shot_id}では「${state.posture}」になっている。`
+            + "中間の動作（転倒・膝つき・起き上がり等）のカットや描写がない。",
+            "中間フェーズのカットを挟むか、動作の描写を入れる。");
+        }
+      }
+
+      /* --- 衣装状態の単調性 --- */
+      for (const wear of state.wears || []){
+        const item = typeof wear === "string" ? wear : wear.item;
+        const condition = (typeof wear === "object" && wear.condition) || {};
+        const prev = seen.conditions[item];
+        if (prev){
+          for (const kind of ["wet", "dirty", "damage"]){
+            const before = prev[kind] || 0, after = condition[kind] || 0;
+            if (after < before && !hasRecoveryEvent(shot, kind)){
+              const label = {wet: "濡れ", dirty: "汚れ", damage: "破損"}[kind];
+              add("中", shot, "condition_rewind", `衣装状態の巻き戻り（${label}）`,
+                `${seen.shot_id}で「${item}」の${label}は ${before} だったが、`
+                + `${shot.shot_id}では ${after} に戻っている。`
+                + "乾く・洗う・直す等の描写がない。",
+                "回復の描写を入れるか、状態を引き継ぐ。");
+            }
+          }
+        }
+        seen.conditions[item] = Object.assign({}, condition);
+      }
+
+      /* --- 負傷の消失 --- */
+      const injuries = new Set(state.injuries || []);
+      for (const injury of seen.injuries){
+        if (!injuries.has(injury) && !hasRecoveryEvent(shot, "injury")){
+          add("中", shot, "injury_vanish", "負傷の消失",
+            `${seen.shot_id}で ${actor} には「${injury}」があったが、`
+            + `${shot.shot_id}では消えている。治療・手当の描写がない。`,
+            "治療の描写を入れるか、負傷を引き継ぐ。");
+        }
+      }
+      seen.injuries = injuries;
+      if (state.posture){
+        seen.posture = state.posture;
+        seen.shot_id = shot.shot_id;
+      }
+      last[actor] = seen;
+    }
+  }
+  return findings;
+}
+
+const api = {checkPhysical, POSTURE_GRAPH, hasRecoveryEvent};
+if (typeof module !== "undefined" && module.exports) module.exports = api;
+if (typeof window !== "undefined") window.ContinuityPhysical = api;
+
+</script>
+<script>
+/* 制作パイプライン（DESIGN.md 優先度4〜6）
+ *
+ * 4. 状態スナップショット自動生成：前カットの状態を継承し、差分だけ編集する
+ * 5. 絵コンテMarkdown取り込み：前提＋CUT見出し形式を共通モデルへ
+ * 6. 生成AIとの連携：承認済み状態から生成プロンプトを組み立て、
+ *    生成後の観測状態を期待状態と照合して再検査する
+ */
+"use strict";
+
+const clone = v => JSON.parse(JSON.stringify(v));
+
+/* --- 4. スナップショット継承 --- */
+/* フィールド単位の差分継承：前カットの人物状態のうち、当カットで
+ * 明示されていないフィールドだけを補う。明示された値は上書きしない。
+ * 退場は shot.exits（人物IDの配列）で明示する。exits にある人物は
+ * 継承せず、スナップショットからも外す（退場と記載漏れの区別）。
+ * 補ったフィールドは provenance["人物.フィールド"] に inherited と残す。 */
+function inheritSnapshots(model){
+  const out = clone(model);
+  let prev = {};
+  for (const shot of out.shots || []){
+    shot.state_snapshot = shot.state_snapshot || {};
+    shot.provenance = shot.provenance || {};
+    const exits = new Set(shot.exits || []);
+    for (const actor of exits) delete shot.state_snapshot[actor];
+    for (const [actor, prevState] of Object.entries(prev)){
+      if (exits.has(actor)) continue;
+      const current = shot.state_snapshot[actor] || {};
+      for (const [field, value] of Object.entries(prevState || {})){
+        if (!(field in current)){
+          current[field] = clone(value);
+          shot.provenance[`${actor}.${field}`] = {status: "proposed",
+            source_text: "前カットから継承", extractor: "inherit"};
+        }
+      }
+      shot.state_snapshot[actor] = current;
+    }
+    prev = shot.state_snapshot;
+  }
+  return out;
+}
+
+/* 差分だけの編集用：前カット状態との違いを列挙する */
+function stateDiff(prevSnap, snap){
+  const diffs = [];
+  const actors = new Set([...Object.keys(prevSnap || {}),
+    ...Object.keys(snap || {})]);
+  for (const actor of actors){
+    const a = (prevSnap || {})[actor], b = (snap || {})[actor];
+    if (JSON.stringify(a) === JSON.stringify(b)) continue;
+    if (!a) diffs.push({actor, kind: "enter"});
+    else if (!b) diffs.push({actor, kind: "exit"});
+    else {
+      for (const key of new Set([...Object.keys(a), ...Object.keys(b)]))
+        if (JSON.stringify(a[key]) !== JSON.stringify(b[key]))
+          diffs.push({actor, kind: "change", field: key,
+            from: a[key], to: b[key]});
+    }
+  }
+  return diffs;
+}
+
+/* --- 5. 絵コンテMarkdown取り込み ---
+ * 形式：# タイトル / 前提の箇条書き（- キー：値）/ ### CUT n 見出し＋本文。
+ * 同じCUT番号の後続見出し（演出メモ等）は最初のカットを正とし、
+ * notes として付ける。 */
+function parseStoryboard(markdown, sceneId){
+  const lines = String(markdown || "").split("\n");
+  const headerLines = [];
+  const cuts = [];
+  const byNumber = {};
+  let current = null;
+  let inPremise = true;
+  for (const line of lines){
+    const cutMatch = line.match(/^#{2,4}\s*CUT\s*(\d+)\s*(.*)$/i);
+    if (cutMatch){
+      inPremise = false;
+      const num = Number(cutMatch[1]);
+      if (byNumber[num]){
+        current = {noteFor: byNumber[num], lines: [line]};
+      } else {
+        current = {num, title: cutMatch[2].trim(), lines: []};
+        byNumber[num] = current;
+        cuts.push(current);
+      }
+      continue;
+    }
+    if (/^##\s/.test(line) && !/CUT/i.test(line)){
+      if (current && !current.noteFor) current = null;
+      if (/構成|カット/.test(line)) inPremise = false;
+      continue;
+    }
+    if (current) current.lines.push(line);
+    else if (inPremise && /^-\s/.test(line.trim()))
+      headerLines.push(line.trim().replace(/^-\s*/, ""));
+  }
+  const directives = [];
+  for (const line of headerLines){
+    const m = line.match(/^([^:：]{1,20})[:：]\s*(.+)$/);
+    if (m) directives.push({key: m[1].trim(), value: m[2].trim()});
+  }
+  const absent = directives
+    .filter(d => /なし|持たない|入れない/.test(d.value)
+      && !["照明","時間帯","スタイル","キャラクター","場所","天気","色調"]
+        .includes(d.key))
+    .map(d => d.key);
+  const env = {location: "", time_of_day: "", lighting: ""};
+  for (const d of directives){
+    if (d.key === "場所") env.location = d.value;
+    if (d.key === "時間帯") env.time_of_day = d.value;
+    if (d.key === "照明") env.lighting = d.value;
+  }
+  return {
+    model_version: 1,
+    scene_id: sceneId || "STORYBOARD_01",
+    header: {directives, absent_items: absent},
+    environment: env,
+    characters: [],
+    axes: [],
+    shots: cuts.sort((a, b) => a.num - b.num).map(cut => ({
+      shot_id: "S" + String(cut.num).padStart(2, "0"),
+      summary: cut.title,
+      prompt: cut.lines.join("\n").trim(),
+      overrides: [], overrides_text: "",
+      camera: null, state_snapshot: {}, state_changes: [],
+      dialogue: [], known_facts_added: [], provenance: {},
+    })),
+  };
+}
+
+/* --- 6. 生成AI連携 --- */
+/* 承認状態のルール（フィールド単位）：
+ *   approved / edited … 生成プロンプトへ反映する
+ *   proposed / rejected … 反映しない（未承認として報告）
+ *   provenanceなし … 手動入力として反映する（manual として報告）
+ * provenance のキーは "人物"（全体）または "人物.フィールド"。 */
+function fieldApproved(shot, actor, field){
+  const prov = shot.provenance || {};
+  const p = prov[`${actor}.${field}`] || prov[actor];
+  if (!p) return {include: true, manual: true};
+  if (p.status === "approved" || p.status === "edited")
+    return {include: true, manual: false};
+  return {include: false, manual: false, status: p.status};
+}
+
+function buildGenerationPrompts(model){
+  const directives = model.header.directives || [];
+  const unapproved = [];
+  const manual = [];
+  const prompts = (model.shots || []).map(shot => {
+    /* overrides は同じキーのヘッダー行を置き換える（重複させない） */
+    const overrideByKey = {};
+    for (const o of shot.overrides || []) overrideByKey[o.key] = o.value;
+    const lines = directives.map(d =>
+      `${d.key}：${d.key in overrideByKey ? overrideByKey[d.key] : d.value}`);
+    for (const o of shot.overrides || [])
+      if (!directives.some(d => d.key === o.key))
+        lines.push(`${o.key}：${o.value}`);
+
+    for (const [actor, raw] of Object.entries(shot.state_snapshot || {})){
+      const state = raw || {};
+      const parts = [];
+      const gate = (field, render) => {
+        if (state[field] == null) return;
+        const verdict = fieldApproved(shot, actor, field);
+        if (!verdict.include){
+          unapproved.push({shot_id: shot.shot_id,
+            path: `${actor}.${field}`, status: verdict.status});
+          return;
+        }
+        if (verdict.manual)
+          manual.push({shot_id: shot.shot_id, path: `${actor}.${field}`});
+        const text = render(state[field]);
+        if (text) parts.push(text);
+      };
+      gate("posture", v => `姿勢:${v}`);
+      gate("screen_position", v => `画面位置:${v.x}`);
+      gate("gaze", v => v.direction ? `視線:${v.direction}` : null);
+      gate("wears", wears => {
+        const rendered = wears.map(w => {
+          if (typeof w === "string") return w;
+          const c = w.condition || {};
+          const notes = [];
+          if (c.wet) notes.push("濡れている");
+          if (c.dirty) notes.push("汚れている");
+          if (c.damage) notes.push("破損している");
+          return notes.length ? `${w.item}（${notes.join("・")}）` : w.item;
+        });
+        return rendered.length ? `衣装:${rendered.join("、")}` : null;
+      });
+      if (parts.length) lines.push(`${actor} ${parts.join(" ")}`);
+    }
+    if (shot.prompt) lines.push(shot.prompt);
+    return {shot_id: shot.shot_id, prompt: lines.join("\n")};
+  });
+  return {prompts, unapproved, manual};
+}
+
+/* 生成後の再検査：観測された状態（人間またはAIの目視抽出）を
+ * 期待状態と照合し、食い違いを指摘する。 */
+function checkGenerated(model, observed){
+  const findings = [];
+  const observedByShot = {};
+  for (const o of observed || []) observedByShot[o.shot_id] = o;
+  for (const shot of model.shots || []){
+    const obs = observedByShot[shot.shot_id];
+    if (!obs) continue;
+    for (const [actor, raw] of Object.entries(shot.state_snapshot || {})){
+      const expected = raw || {};
+      const got = (obs.state_snapshot || {})[actor];
+      if (!got){
+        findings.push({level: "高", shot_id: shot.shot_id,
+          rule: "generated_missing_actor",
+          title: "生成結果に人物がいない",
+          evidence: `${actor} が生成結果で確認できない。`,
+          suggestion: "再生成するか、プロンプトで人物を明示する。"});
+        continue;
+      }
+      for (const field of ["posture", "screen_position", "gaze", "hands"]){
+        if (expected[field] == null || got[field] == null) continue;
+        if (JSON.stringify(expected[field]) !== JSON.stringify(got[field])){
+          findings.push({level: "中", shot_id: shot.shot_id,
+            rule: "generated_state_mismatch",
+            title: `生成結果の状態不一致（${field}）`,
+            evidence: `${actor} の ${field} は期待 `
+              + `${JSON.stringify(expected[field])} だが、生成結果は `
+              + `${JSON.stringify(got[field])} だった。`,
+            suggestion: "再生成するか、期待状態のほうを実態に合わせて承認し直す。"});
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+/* --- レポート出力（CUT別） --- */
+function buildReport(model, findings, generation){
+  const lines = [`# 継続性検査レポート: ${model.scene_id || ""}`, ""];
+  lines.push("検出なしは継続性の保証ではない（記録されていない差分は検出できない）。", "");
+  for (const shot of model.shots || []){
+    lines.push(`## ${shot.shot_id} ${shot.summary || ""}`.trim(), "");
+    const own = (findings || []).filter(f => f.shot_id === shot.shot_id);
+    if (!own.length) lines.push("- 指摘なし");
+    for (const f of own)
+      lines.push(`- [${f.level}] ${f.title}：${f.evidence}`,
+        `  - 対処案：${f.suggestion}`);
+    lines.push("");
+  }
+  if (generation){
+    lines.push("## 生成プロンプト", "");
+    for (const p of generation.prompts)
+      lines.push(`### ${p.shot_id}`, "", "```", p.prompt, "```", "");
+    if (generation.unapproved.length){
+      lines.push("## 未承認のため反映しなかった抽出", "");
+      for (const u of generation.unapproved)
+        lines.push(`- ${u.shot_id} ${u.path}（${u.status}）`);
+      lines.push("");
+    }
+  }
+  return lines.join("\n");
+}
+
+const api = {inheritSnapshots, stateDiff, parseStoryboard,
+  buildGenerationPrompts, checkGenerated, buildReport};
+if (typeof module !== "undefined" && module.exports) module.exports = api;
+if (typeof window !== "undefined") window.ContinuityPipeline = api;
+
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let model = null;
+
+const SAMPLE = [
+  "# サンプル絵コンテ", "",
+  "- キャラクター：短い黒髪ボウルカット、鎖帷子と白い胸当て",
+  "- 旗：今回はなし",
+  "- 照明：朝の窓光",
+  "- スタイル：水彩と色鉛筆", "",
+  "### CUT 1 扉が開く",
+  "重い木の扉がゆっくり開き、逆光の中ジャンヌが入る。", "",
+  "### CUT 2 祭壇へ進む",
+  "石畳の上を低い重心で重く歩く。", "",
+  "### CUT 3 膝をつく",
+  "祭壇前で片膝をつき、両手を組んで祈る。",
+].join("\n");
+
+$("sampleBtn").onclick = () => { $("storyboard").value = SAMPLE; };
+
+$("importBtn").onclick = () => {
+  model = ContinuityPipeline.parseStoryboard($("storyboard").value);
+  renderShots();
+  $("results").innerHTML = `<p class="ok">${model.shots.length}カットを取り込みました。</p>`;
+};
+
+function renderShots(){
+  const box = $("shots");
+  box.innerHTML = "";
+  if (!model) return;
+  model.shots.forEach((shot, i) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    const title = document.createElement("strong");
+    title.textContent = `${shot.shot_id} ${shot.summary || ""}`;
+    const prompt = document.createElement("p");
+    prompt.className = "note";
+    prompt.textContent = shot.prompt || "";
+    const area = document.createElement("textarea");
+    area.value = JSON.stringify({
+      state_snapshot: shot.state_snapshot,
+      exits: shot.exits || [],
+      provenance: shot.provenance || {},
+    }, null, 2);
+    area.onchange = () => {
+      try {
+        const parsed = JSON.parse(area.value);
+        shot.state_snapshot = parsed.state_snapshot || {};
+        shot.exits = parsed.exits || [];
+        shot.provenance = parsed.provenance || {};
+        area.style.borderColor = "#bbb";
+      } catch (e) { area.style.borderColor = "#c0392b"; }
+    };
+    card.append(title, prompt, area);
+    box.append(card);
+  });
+}
+
+$("inheritBtn").onclick = () => {
+  if (!model) return;
+  model = ContinuityPipeline.inheritSnapshots(model);
+  renderShots();
+};
+
+$("approveAllBtn").onclick = () => {
+  if (!model) return;
+  for (const shot of model.shots)
+    for (const p of Object.values(shot.provenance || {}))
+      if (p.status === "proposed") p.status = "approved";
+  renderShots();
+};
+
+function runChecks(){
+  const findings = [
+    ...ContinuitySpatial.checkSpatial(model),
+    ...ContinuityPhysical.checkPhysical(model),
+  ];
+  const generation = ContinuityPipeline.buildGenerationPrompts(model);
+  return {findings, generation};
+}
+
+$("checkBtn").onclick = () => {
+  if (!model){ $("results").textContent = "先に絵コンテを取り込んでください。"; return; }
+  const {findings, generation} = runChecks();
+  const box = $("results");
+  box.innerHTML = "";
+  if (!findings.length){
+    const p = document.createElement("p");
+    p.className = "ok";
+    p.textContent = "指摘なし。ただし記録されていない差分は検出できません。";
+    box.append(p);
+  }
+  for (const f of findings){
+    const div = document.createElement("div");
+    div.className = "finding" + (f.level === "高" ? "" : " mid");
+    div.textContent = `[${f.level}] ${f.shot_id} ${f.title}：${f.evidence} 対処案：${f.suggestion}`;
+    box.append(div);
+  }
+  if (generation.unapproved.length){
+    const p = document.createElement("p");
+    p.textContent = "未承認のため生成プロンプトへ反映しなかった抽出："
+      + generation.unapproved.map(u => `${u.shot_id} ${u.path}`).join("、");
+    box.append(p);
+  }
+  for (const p of generation.prompts){
+    const h = document.createElement("h3");
+    h.textContent = p.shot_id + " 生成プロンプト";
+    const pre = document.createElement("pre");
+    pre.textContent = p.prompt;
+    box.append(h, pre);
+  }
+};
+
+$("reportBtn").onclick = () => {
+  if (!model) return;
+  const {findings, generation} = runChecks();
+  const md = ContinuityPipeline.buildReport(model, findings, generation);
+  const blob = new Blob([md], {type: "text/markdown"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "continuity-report.md";
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+/* AI抽出：OpenAI互換エンドポイントへ、キーとカット本文だけを送る。
+ * 結果は proposed として入り、人間の承認なしに生成へ進まない。 */
+$("extractBtn").onclick = async () => {
+  const status = $("extractStatus");
+  if (!model){ status.textContent = "先に絵コンテを取り込んでください。"; return; }
+  const key = $("apiKey").value.trim();
+  const endpoint = $("endpoint").value.trim();
+  const modelName = $("modelName").value.trim();
+  if (!key || !endpoint || !modelName){
+    status.textContent = "APIキー・エンドポイント・モデル名を入れてください。";
+    return;
+  }
+  sessionStorage.setItem("continuity-api-key", key);
+  status.textContent = "抽出中…";
+  try {
+    for (const shot of model.shots){
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {"Content-Type": "application/json",
+                  "Authorization": "Bearer " + key},
+        body: JSON.stringify({
+          model: modelName,
+          messages: [
+            {role: "system", content:
+              "映像カットの描写から人物状態をJSONだけで返す。"
+              + "形式: {\"state_snapshot\": {\"人物ID\": {\"posture\": \"standing|walking|kneeling|praying|falling|lying|rising\","
+              + " \"screen_position\": {\"x\": \"left|center|right\"},"
+              + " \"gaze\": {\"target\": \"人物ID\", \"direction\": \"left|right|front\"},"
+              + " \"wears\": [{\"item\": \"衣装名\", \"condition\": {\"wet\": 0, \"dirty\": 0, \"damage\": 0}}]}},"
+              + " \"confidence\": 0から1}"},
+            {role: "user", content: shot.prompt || shot.summary || ""},
+          ],
+          response_format: {type: "json_object"},
+        }),
+      });
+      if (!res.ok) throw new Error("APIエラー " + res.status);
+      const data = await res.json();
+      const parsed = JSON.parse(data.choices[0].message.content);
+      /* 人間の修正（edited / approved）は再抽出で上書きしない */
+      for (const [actor, state] of Object.entries(parsed.state_snapshot || {})){
+        shot.state_snapshot[actor] = shot.state_snapshot[actor] || {};
+        shot.provenance = shot.provenance || {};
+        for (const [field, value] of Object.entries(state)){
+          const path = `${actor}.${field}`;
+          const existing = shot.provenance[path];
+          if (existing && (existing.status === "edited"
+              || existing.status === "approved")) continue;
+          shot.state_snapshot[actor][field] = value;
+          shot.provenance[path] = {status: "proposed",
+            source_text: shot.prompt || "",
+            confidence: parsed.confidence != null ? parsed.confidence : null,
+            extractor: modelName};
+        }
+      }
+    }
+    renderShots();
+    status.textContent = "抽出しました。状態を確認して承認してください（未承認のままでは生成プロンプトに入りません）。";
+  } catch (e) {
+    status.textContent = "抽出に失敗しました：" + e.message;
+  }
+};
+</script>
+</body>
+</html>
