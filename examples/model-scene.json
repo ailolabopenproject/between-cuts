@@ -1,0 +1,108 @@
+{
+  "model_version": 1,
+  "scene_id": "CHURCH_01",
+  "header": {
+    "directives": [
+      {
+        "key": "キャラクター",
+        "value": "短い黒髪ボウルカット、鎖帷子"
+      },
+      {
+        "key": "場所",
+        "value": "教会"
+      },
+      {
+        "key": "時間帯",
+        "value": "朝"
+      },
+      {
+        "key": "照明",
+        "value": "窓光"
+      },
+      {
+        "key": "旗",
+        "value": "今回はなし"
+      }
+    ],
+    "absent_items": [
+      "旗"
+    ]
+  },
+  "environment": {
+    "location": "教会",
+    "time_of_day": "朝",
+    "lighting": "窓光"
+  },
+  "characters": [
+    {
+      "id": "jeanne",
+      "name": "ジャンヌ"
+    }
+  ],
+  "axes": [
+    {
+      "id": "axis_jeanne_altar",
+      "between": [
+        "jeanne",
+        "altar"
+      ],
+      "camera_side": "south"
+    }
+  ],
+  "shots": [
+    {
+      "shot_id": "S01",
+      "prompt": "扉を開けて入る。",
+      "overrides": [],
+      "overrides_text": "",
+      "camera": {
+        "axis_id": "axis_jeanne_altar",
+        "side": "south",
+        "scale": "wide"
+      },
+      "state_snapshot": {
+        "jeanne": {
+          "wears": [
+            {
+              "item": "鎖帷子",
+              "condition": {
+                "wet": 0,
+                "dirty": 1,
+                "damage": 0
+              }
+            }
+          ],
+          "hands": {
+            "left": null,
+            "right": null
+          },
+          "posture": "standing",
+          "screen_position": {
+            "x": "left",
+            "y": "center"
+          },
+          "gaze": {
+            "target": "altar",
+            "direction": "right"
+          }
+        }
+      },
+      "state_changes": [],
+      "dialogue": [],
+      "known_facts_added": [],
+      "provenance": {}
+    },
+    {
+      "shot_id": "S02",
+      "prompt": "祭壇の前で膝をつく。",
+      "overrides": [],
+      "overrides_text": "",
+      "camera": null,
+      "state_snapshot": {},
+      "state_changes": [],
+      "dialogue": [],
+      "known_facts_added": [],
+      "provenance": {}
+    }
+  ]
+}

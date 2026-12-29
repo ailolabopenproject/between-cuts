@@ -1,0 +1,166 @@
+{
+  "continuity_mode": "continuous",
+  "environment": {
+    "lighting": "街灯",
+    "location": "路地裏",
+    "time_of_day": "夕暮れ"
+  },
+  "scene_id": "SCENE_01_fixed",
+  "shots": [
+    {
+      "camera_gaze": "Aの正面",
+      "known_facts_added": [],
+      "shot_id": "S01",
+      "state_changes": [],
+      "state_snapshot": {
+        "A": {
+          "hands": {
+            "left": "封筒",
+            "right": null
+          },
+          "position_note": "画面左",
+          "wears": [
+            "濡れたトレンチコート",
+            "ベスト"
+          ]
+        },
+        "B": {
+          "hands": {
+            "left": null,
+            "right": null
+          },
+          "position_note": "画面右",
+          "wears": [
+            "スーツ"
+          ]
+        }
+      },
+      "summary": "Aが封筒を左手に持ち、Bと向かい合う"
+    },
+    {
+      "known_facts_added": [],
+      "shot_id": "S02",
+      "state_changes": [
+        {
+          "actor": "A",
+          "from": "left",
+          "item": "封筒",
+          "to": "right",
+          "type": "transfer_hand"
+        },
+        {
+          "actor": "A",
+          "item": "濡れたトレンチコート",
+          "type": "remove_wear"
+        }
+      ],
+      "state_snapshot": {
+        "A": {
+          "hands": {
+            "left": null,
+            "right": "封筒"
+          },
+          "position_note": "画面左",
+          "wears": [
+            "ベスト"
+          ]
+        },
+        "B": {
+          "hands": {
+            "left": null,
+            "right": null
+          },
+          "position_note": "画面右",
+          "wears": [
+            "スーツ"
+          ]
+        }
+      },
+      "summary": "Aが封筒を右手に持ち替え、濡れたトレンチコートを脱ぐ"
+    },
+    {
+      "known_facts_added": [
+        {
+          "fact_id": "金庫の番号（0412）",
+          "known_by": [
+            "B"
+          ],
+          "source": "封筒の裏のメモ"
+        }
+      ],
+      "shot_id": "S03",
+      "state_changes": [
+        {
+          "actor": "A",
+          "item": "鍵",
+          "source_item": "ベスト",
+          "type": "take_from"
+        }
+      ],
+      "state_snapshot": {
+        "A": {
+          "hands": {
+            "left": "鍵",
+            "right": "封筒"
+          },
+          "position_note": "画面左",
+          "wears": [
+            "ベスト"
+          ]
+        },
+        "B": {
+          "hands": {
+            "left": null,
+            "right": null
+          },
+          "position_note": "画面右",
+          "wears": [
+            "スーツ"
+          ]
+        }
+      },
+      "summary": "Aがベストのポケットから鍵を出す。Bは封筒の裏のメモで金庫の番号を知る"
+    },
+    {
+      "dialogue": [
+        {
+          "speaker": "B",
+          "text": "金庫の番号は0412だ",
+          "uses_facts": [
+            "金庫の番号（0412）"
+          ]
+        }
+      ],
+      "environment_override": {
+        "lighting": "街灯",
+        "time_of_day": "夕方"
+      },
+      "known_facts_added": [],
+      "shot_id": "S04",
+      "state_changes": [],
+      "state_snapshot": {
+        "A": {
+          "hands": {
+            "left": "鍵",
+            "right": "封筒"
+          },
+          "position_note": "画面左",
+          "wears": [
+            "ベスト"
+          ]
+        },
+        "B": {
+          "hands": {
+            "left": null,
+            "right": null
+          },
+          "position_note": "画面右",
+          "wears": [
+            "スーツ"
+          ]
+        }
+      },
+      "summary": "夕暮れの街灯の下、Bが金庫の番号を口にする"
+    }
+  ]
+}
