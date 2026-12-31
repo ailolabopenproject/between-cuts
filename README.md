@@ -142,3 +142,12 @@ python3 -m unittest test_continuity # CLI（16件）
 ## ライセンス
 
 MIT License（Copyright Hibari Yunokizaki, 2026）
+
+## 関連ツール
+
+「AIに任せる前の点検」をテーマにした姉妹ツールです。
+
+- [OHAYOチェック](https://github.com/ailolabopenproject/ohayo-check) — 会話の前に、AIの指示やメモリが矛盾・重複・期限切れで散らかっていませんか。健康診断書の形で点検し、掃除は承認してから行います。
+- [Prompt Cleaner](https://github.com/ailolabopenproject/prompt-cleaner) — プロンプトを直すたびに古い指示が残って矛盾していませんか。重複・矛盾・デッドコードを、自動削除せず確認候補として出します。
+- [Unlimited Skills Workshop](https://github.com/ailolabopenproject/unlimited-skills-workshop) — skillを入れたいけど、どれを選べばいいか分かりませんか。「無駄のない80%」の最小構成と、不採用リスト・残り20%の代償を示します。
+- [AI Literacy Open Lab](https://github.com/ailolabopenproject/ai-literacy-openproject-) — これらの道具の土台にある、AIリテラシーと4Dフレームワークの教材・研究です。
